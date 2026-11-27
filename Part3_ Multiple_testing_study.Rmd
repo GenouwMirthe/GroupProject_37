@@ -1,0 +1,59 @@
+---
+title: "R Notebook - Question 2"
+output: html_notebook
+---
+Differences in men and women in cardiovascular and metabolic measurements?
+
+```{r}
+library(tidyverse)
+library(ggplot2)      
+library(dplyr)
+
+nhanes <- read_csv("C:/Users/larav/Documents/Group 37_project_LSAoBD/GroupProject_37/data/NHANES_20212023_merged_filtered 1.csv")
+
+nhanes_features <- nhanes %>%
+  select(SEQN, RIDAGEYR, RIAGENDR, RIDRETH3, RIDEXPRG, BMXBMI, BMXHT, BMXWAIST, BMXARMC, BPXOSY1, BPXOSY2, BPXOSY3, BPXOPLS1, BPXOPLS2, BPXOPLS3, INDFMPIR, LBXCOT, LBXHCT, URXUMS, LBXIN, LBXSGL, LBXSTB, BMXWT, URXUCR, LBXTC)
+
+str(nhanes_features)
+summary(nhanes_features)
+colSums(is.na(nhanes_features)) 
+```
+
+```{r}
+features <- c("BMXBMI", "BMXHT", "BMXWAIST", "BMXARMC", "BPXOSY1", "BPXOSY2", "BPXOSY3", "BPXOPLS1", "BPXOPLS2", "BPXOPLS3", "INDFMPIR", "LBXCOT", "LBXHCT", "URXUMS", "LBXIN", "LBXSGL", "LBXSTB", "BMXWT", "URXUCR", "LBXTC")
+
+sapply(nhanes_features[features], function(x) {length(unique(na.omit(x)))})
+
+table(nhanes_features$RIAGENDR, useNA = "ifany")
+
+
+```
+```{r}
+dat <- nhanes %>%
+  filter(RIDAGEYR >= 20, !is.na(RIAGENDR))
+
+missing_rate <- sapply(dat[features], function(x) mean(is.na(x)))
+missing_rate
+
+features_kept <- features[missing_rate <= 0.40]
+
+# Ook variabelen zonder variatie uitsluiten
+has_variation <- sapply(dat[features_kept], function(x) {
+  length(unique(na.omit(x))) > 1
+})
+features_kept <- features_kept[has_variation]
+
+length(features_kept)
+features_kept
+
+
+
+```
+
+
+```{r}
+Add a new chunk by clicking the *Insert Chunk* button on the toolbar or by pressing *Ctrl+Alt+I*.
+
+When you save the notebook, an HTML file containing the code and output will be saved alongside it (click the *Preview* button or press *Ctrl+Shift+K* to preview the HTML file).
+
+The preview shows you a rendered HTML copy of the contents of the editor. Consequently, unlike *Knit*, *Preview* does not run any R code chunks. Instead, the output of the chunk when it was last run in the editor is displayed.
