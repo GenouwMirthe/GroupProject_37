@@ -11,49 +11,138 @@ library(dplyr)
 
 nhanes <- read_csv("C:/Users/larav/Documents/Group 37_project_LSAoBD/GroupProject_37/data/NHANES_20212023_merged_filtered 1.csv")
 
+```
+
+```{r}
 nhanes_features <- nhanes %>%
-  select(SEQN, RIDAGEYR, RIAGENDR, RIDRETH3, RIDEXPRG, BMXBMI, BMXHT, BMXWAIST, BMXARMC, BPXOSY1, BPXOSY2, BPXOSY3, BPXOPLS1, BPXOPLS2, BPXOPLS3, INDFMPIR, LBXCOT, LBXHCT, URXUMS, LBXIN, LBXSGL, LBXSTB, BMXWT, URXUCR, LBXTC)
+  select(SEQN, RIDAGEYR, RIAGENDR, RIDRETH3, RIDEXPRG, BMXBMI, BMXHT, BMXWAIST, BMXARMC, BPXOSY1, BPXOSY2, BPXOSY3, BPXOPLS1, BPXOPLS2, BPXOPLS3, INDFMPIR, LBXCOT, LBXHCT, URXUMS, LBXIN, LBXSGL, LBXSTB, BMXWT, URXUCR, LBXTC) 
 
-str(nhanes_features)
-summary(nhanes_features)
-colSums(is.na(nhanes_features)) 
-```
+nhanes_features_summary <- nhanes_features %>%
+  summarise(across(everything(), ~ mean(is.na(.x)) * 100)) %>%
+  pivot_longer(
+    cols = everything(),
+    names_to = "Variable",
+    values_to = "Missing_Percentage"
+  ) 
 
-```{r}
-features <- c("BMXBMI", "BMXHT", "BMXWAIST", "BMXARMC", "BPXOSY1", "BPXOSY2", "BPXOSY3", "BPXOPLS1", "BPXOPLS2", "BPXOPLS3", "INDFMPIR", "LBXCOT", "LBXHCT", "URXUMS", "LBXIN", "LBXSGL", "LBXSTB", "BMXWT", "URXUCR", "LBXTC")
-
-sapply(nhanes_features[features], function(x) {length(unique(na.omit(x)))})
-
-table(nhanes_features$RIAGENDR, useNA = "ifany")
-
-
-```
-```{r}
-dat <- nhanes %>%
-  filter(RIDAGEYR >= 20, !is.na(RIAGENDR))
-
-missing_rate <- sapply(dat[features], function(x) mean(is.na(x)))
-missing_rate
-
-features_kept <- features[missing_rate <= 0.40]
-
-# Ook variabelen zonder variatie uitsluiten
-has_variation <- sapply(dat[features_kept], function(x) {
-  length(unique(na.omit(x))) > 1
-})
-features_kept <- features_kept[has_variation]
-
-length(features_kept)
-features_kept
-
-
+ggplot(nhanes_features_summary,
+       aes(x = reorder(Variable, Missing_Percentage),
+           y = Missing_Percentage)) +
+  geom_col(fill = "steelblue") +
+  coord_flip() +
+  labs(
+    title = "Percentage of Missing Values by Variable",
+    x = "Variable",
+    y = "Missing values (%)"
+  ) +
+  theme_minimal()
 
 ```
-
+Remove NA using most frequent imputation:
 
 ```{r}
-Add a new chunk by clicking the *Insert Chunk* button on the toolbar or by pressing *Ctrl+Alt+I*.
 
-When you save the notebook, an HTML file containing the code and output will be saved alongside it (click the *Preview* button or press *Ctrl+Shift+K* to preview the HTML file).
+mode_value <- function(x) {
+  observed <- x[!is.na(x)]
 
-The preview shows you a rendered HTML copy of the contents of the editor. Consequently, unlike *Knit*, *Preview* does not run any R code chunks. Instead, the output of the chunk when it was last run in the editor is displayed.
+  if (length(observed) == 0) {
+    return(x[NA_integer_][1])  # Keep an all-missing column unchanged
+  }
+
+  values <- unique(observed)
+  values[which.max(tabulate(match(observed, values)))]
+}
+
+nhanes_features_imputed <- nhanes_features %>%
+  mutate(across(everything(), ~ {
+    replacement <- mode_value(.x)
+    .x[is.na(.x)] <- replacement
+    .x
+  }))
+
+```
+
+Check if NA are all gone:
+
+```{r}
+missing_nhanes_features <- nhanes_features_imputed %>%
+  summarise(across(everything(), ~ sum(is.na(.x)))) %>%
+  pivot_longer(
+    cols = everything(),
+    names_to = "Variable",
+    values_to = "Missing_values"
+  ) %>%
+  mutate(
+    Missing_Percentage = Missing_values / nrow(nhanes_features_imputed) * 100
+  ) %>%
+  arrange(desc(Missing_Percentage))
+
+ggplot(missing_nhanes_features,
+       aes(x = reorder(Variable, Missing_Percentage),
+           y = Missing_Percentage)) +
+  geom_col(fill = "steelblue") +
+  coord_flip() +
+  labs(
+    title = "Percentage of Missing Values by Variable",
+    x = "Variable",
+    y = "Missing values (%)"
+  ) +
+  theme_minimal()
+
+```
+Check for outliers using box plots:
+
+```{r}
+outliers <- nhanes_features_imputed %>%
+  mutate(.row = row_number()) %>%
+  pivot_longer(
+    cols = where(is.numeric) & !all_of(".row"),
+    names_to = "Variable",
+    values_to = "Value"
+  ) %>%
+  filter(!is.na(Value)) %>%
+  group_by(Variable) %>%
+  mutate(
+    Q1 = quantile(Value, 0.25),
+    Q3 = quantile(Value, 0.75),
+    IQR_value = IQR(Value),
+    Lower = Q1 - 1.5 * IQR_value,
+    Upper = Q3 + 1.5 * IQR_value
+  ) %>%
+  filter(Value < Lower | Value > Upper) %>%
+  ungroup() %>%
+  select(.row, Variable, Value, Lower, Upper)
+
+outliers
+
+library(ggplot2)
+
+numeric_nhanes <- nhanes_features_imputed %>%
+  pivot_longer(
+    cols = where(is.numeric),
+    names_to = "Variable",
+    values_to = "Value"
+  ) %>%
+  filter(!is.na(Value))
+
+ggplot(numeric_nhanes, aes(x = "", y = Value)) +
+  geom_boxplot(outlier.shape = NA, fill = "steelblue") +
+  geom_point(
+    data = outliers,
+    aes(x = "", y = Value),
+    color = "red",
+    inherit.aes = FALSE,
+    position = position_jitter(width = 0.1)
+  ) +
+  facet_wrap(~ Variable, scales = "free_y") +
+  labs(x = NULL, y = "Value", title = "Potential Outliers by Numeric Variable") +
+  theme_minimal()
+
+
+```
+
+
+
+
+
+
