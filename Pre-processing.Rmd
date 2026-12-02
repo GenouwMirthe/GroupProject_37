@@ -1,0 +1,118 @@
+---
+title: "R Notebook"
+output: html_notebook
+---
+1)Packages
+```{r}
+library(tidyverse)
+library(janitor)
+library(naniar)
+library(labelled)
+library(survey)
+```
+
+2)Read and basic information
+```{r}
+nhanes <- read_csv("C:/Users/thijm/Downloads/NHANES_20212023_merged_filtered 1.csv")
+codebook <- read_csv("C:/Users/thijm/Downloads/NHANES_20212023_codebook_filtered 1.csv")
+dim(nhanes)
+stopifnot(identical(names(nhanes), codebook$variable))
+stopifnot(!anyDuplicated(nhanes$SEQN))
+count(codebook, component)
+```
+
+3)Cleaning: delete empty and constant columns, but keep design variables
+```{r}
+design_vars <- c("SEQN", "SDDSRVYR", "SDMVPSU", "SDMVSTRA",
+                 "WTINT2YR", "WTMEC2YR", "RIDSTATR")
+
+redundant_cols <- nhanes |>
+  select(-any_of(design_vars)) |>
+  select(where(~ n_distinct(.x, na.rm = TRUE) <= 1)) |>
+  names()
+
+df <- nhanes |> select(-all_of(redundant_cols))
+codebook <- codebook |> filter(variable %in% names(df))
+dim(df)
+```
+
+4)Remove "don't know" and "refused"
+a) candidates
+```{r}
+typical_codes <- c(7, 9, 77, 99, 777, 999, 7777, 9999, 77777, 99999, 777777, 999999)
+
+candidates <- df |>
+  select(where(is.numeric)) |>
+  select(-any_of(design_vars)) |>
+  summarise(across(everything(), ~ max(.x, na.rm = TRUE))) |>
+  pivot_longer(everything(), names_to = "var", values_to = "max") |>
+  filter(max %in% typical_codes)
+
+candidates
+```
+
+b) manually check candidates and convert to NA
+```{r}
+special <- tribble(
+  ~var,        ~codes,
+  "DMQMILIZ",  c(7, 9),
+  "DMDYRUSR",  c(77, 99),
+  "DMDEDUC2",  c(7, 9),
+  "DMDMARTZ",  c(77, 99),
+  "ALQ111",    c(7, 9),
+  "ALQ121",    c(77, 99),
+  "ALQ130",    c(777,999),
+  "ALQ142",    c(77, 99),			
+  "ALQ270",    c(77, 99),			
+  "ALQ280",    c(77, 99),			
+  "ALQ151",    c(7, 9),			
+  "ALQ170",    c(777, 999),
+  "DBQ010",    c(7, 9),			
+  "DBD030",    c(777777, 999999),			
+  "DBD041",    c(777777, 999999),		
+  "DBD050",    c(777777, 999999),			
+  "DBD055",    c(777777, 999999),
+  "DBD061",    c(777777, 999999),		
+  "DBQ073A",   c(77, 99),			
+  "DBQ330",    c(7, 9),
+  "DBQ360",    c(7, 9),
+  "DBQ370",    c(7, 9),	
+  "DBD381",    c(7777, 9999),		
+  "DBQ390",    c(7, 9),	
+  "DBQ400",    c(7, 9),
+  "DBD411",    c(7777, 9999),		
+  "DBQ421",    c(7, 9),
+  "DBQ424",    c(7, 9),			
+  "DBQ930",    c(7, 9),			
+  "DBQ935",    c(7, 9),		
+  "DBQ940",    c(7, 9),			
+  "DBQ945",    c(7, 9),
+  "ECD070A",   c(7777, 9999),		
+  "ECD070B",   c(7777, 9999),
+  "ECQ080",    c(7, 9),		
+  "ECQ090",    c(7, 9),			
+  "WHQ030E",   c(7, 9),
+  "MCQ080E",   c(7, 9)
+)
+
+for (i in seq_len(nrow(special))) {
+  v <- special$var[i]
+  df[[v]][df[[v]] %in% special$codes[[i]]] <- NA
+}
+```
+
+5) missing values
+```{r}
+miss_overzicht <- miss_var_summary(df) |> arrange(desc(pct_miss))
+miss_overzicht |> filter(pct_miss > 50) |> nrow()
+
+# Missing per respondent-groep: laat structureel missing zien
+df |>
+  mutate(groep = case_when(RIDAGEYR < 18 ~ "<18",
+                           RIDSTATR == 1 ~ "alleen interview",
+                           TRUE          ~ "volwassen + onderzocht")) |>
+  group_by(groep) |>
+  summarise(n = n(),
+            pct_NA_BMI = mean(is.na(BMXBMI)) * 100,
+            pct_NA_opleiding = mean(is.na(DMDEDUC2)) * 100)
+```
