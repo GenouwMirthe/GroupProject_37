@@ -1,0 +1,265 @@
+---
+title: "R Notebook"
+output: html_notebook
+---
+1)Packages
+```{r}
+library(tidyverse)
+library(janitor)
+library(naniar)
+library(labelled)
+library(survey)
+```
+
+2) Read and basic information
+2.1) import data
+```{r}
+nhanes <- read_csv("C:/Users/thijm/Downloads/NHANES_20212023_merged_filtered 1.csv")
+codebook <- read_csv("C:/Users/thijm/Downloads/NHANES_20212023_codebook_filtered 1.csv")
+```
+
+2.2) dimensions and structure
+```{r}
+# Number of rows and columns
+dim(nhanes)
+
+# First observations
+head(nhanes)
+
+# Structure of the dataset
+glimpse(nhanes)
+
+# Number of observations and variables
+nrow(nhanes)
+ncol(nhanes)
+```
+
+2.3) check identifiers and codebook
+```{r}
+# Check whether SEQN exists
+stopifnot("SEQN" %in% names(nhanes))
+
+# Check for duplicate respondent IDs
+sum(duplicated(nhanes$SEQN))
+
+# Check whether respondent IDs are unique
+stopifnot(!anyDuplicated(nhanes$SEQN))
+
+# Check whether the codebook contains all variables
+stopifnot("variable" %in% names(codebook))
+
+# Compare variable names and order
+identical(names(nhanes), codebook$variable)
+
+# Identify differences if the names do not match
+setdiff(names(nhanes), codebook$variable)
+setdiff(codebook$variable, names(nhanes))
+
+# Number of variables per component
+count(codebook, component)
+```
+
+3) General cleaning
+3.1) identify design variables (Can't be removed, because important for design)
+```{r}
+design_vars <- c(
+  "SEQN",
+  "SDDSRVYR",
+  "SDMVPSU",
+  "SDMVSTRA",
+  "WTINT2YR",
+  "WTMEC2YR",
+  "RIDSTATR"
+)
+
+# Check whether all expected design variables are present
+setdiff(design_vars, names(nhanes))
+```
+
+3.2) identify completely empty columns
+```{r}
+empty_cols <- nhanes |>
+  select(where(~ all(is.na(.x)))) |>
+  names()
+
+# Show empty columns
+empty_cols
+
+# Number of empty columns
+length(empty_cols)
+
+# remove empty_cols
+df <- nhanes |>
+  select(-all_of(empty_cols))
+
+# Update the codebook
+codebook_clean <- codebook |>
+  filter(variable %in% names(df))
+
+# Check dimensions after removing empty columns
+dim(df)
+```
+
+3.3) identify constant columns
+```{r}
+constant_cols <- df |>
+  select(-any_of(design_vars)) |>
+  summarise(
+    across(
+      everything(),
+      ~ n_distinct(.x, na.rm = TRUE)
+    )
+  ) |>
+  pivot_longer(
+    everything(),
+    names_to = "variable",
+    values_to = "n_unique"
+  ) |>
+  filter(n_unique <= 1)
+
+# Show constant variables
+constant_cols
+
+# Number of constant variables
+nrow(constant_cols)
+```
+We do not remove these columns yet, because some could be relevant as metadata or for interpretation.
+
+3.4) check dimensions after cleaning
+```{r}
+# Original dimensions
+dim(nhanes)
+
+# Dimensions after removing completely empty columns
+dim(df)
+
+# Number of removed empty columns
+length(empty_cols)
+
+# Number of remaining constant non-design variables
+nrow(constant_cols)
+```
+
+4) general missing values overview
+4.1) missing values per variable
+```{r}
+miss_overzicht <- miss_var_summary(df) |>
+  arrange(desc(pct_miss))
+
+# Show missing values overview
+miss_overzicht
+
+# Number of variables with more than 50% missing values
+miss_overzicht |>
+  filter(pct_miss > 50) |>
+  nrow()
+```
+4.2) visualise missing values
+```{r}
+# Missing values per variable
+gg_miss_var(df)
+```
+
+4.3) missing values per respondent
+```{r}
+miss_per_persoon <- df |>
+  select(-any_of(design_vars)) |>
+  mutate(
+    pct_missing = rowMeans(is.na(pick(everything()))) * 100
+  )
+
+# Summary of missing values per respondent
+summary(miss_per_persoon$pct_missing)
+
+# Histogram
+ggplot(miss_per_persoon, aes(x = pct_missing)) +
+  geom_histogram(bins = 30) +
+  labs(
+    title = "Missing values per respondent",
+    x = "Percentage missing values",
+    y = "Number of respondents"
+  ) +
+  theme_minimal()
+```
+
+5) data types and variable checks
+5.1) check variable classes
+```{r}
+# Overview of variable types
+glimpse(df)
+
+# Class of every variable
+variable_types <- tibble(
+  variable = names(df),
+  class = map_chr(df, ~ class(.x)[1])
+)
+
+variable_types
+```
+
+
+5.2) count variables per data type
+```{r}
+variable_types |>
+  count(class, sort = TRUE)
+```
+
+5.3) check categorical variables
+We inspect a few general demographic and survey variables
+```{r}
+# Gender
+table(df$RIAGENDR, useNA = "ifany")
+
+# Race/ethnicity
+table(df$RIDRETH1, useNA = "ifany")
+
+# Education
+table(df$DMDEDUC2, useNA = "ifany")
+
+# Interview/examination status
+table(df$RIDSTATR, useNA = "ifany")
+```
+
+6) survey design variables
+6.1) check whether design variables are present
+```{r}
+# Check missing design variables
+missing_design_vars <- setdiff(design_vars, names(df))
+
+missing_design_vars
+```
+
+6.2) check missing values in design variables
+```{r}
+df |>
+  summarise(
+    across(
+      all_of(design_vars),
+      ~ sum(is.na(.x))
+    )
+  )
+```
+
+6.3) check survey cycle
+```{r}
+table(df$SDDSRVYR, useNA = "ifany")
+```
+
+6.4) check strata and PSU
+```{r}
+# Number of observations per stratum
+table(df$SDMVSTRA, useNA = "ifany")
+
+# Number of observations per PSU
+table(df$SDMVPSU, useNA = "ifany")
+```
+
+6.5) check survey weights
+```{r}
+summary(df$WTINT2YR)
+summary(df$WTMEC2YR)
+
+sum(is.na(df$WTINT2YR))
+sum(is.na(df$WTMEC2YR))
+```
+
