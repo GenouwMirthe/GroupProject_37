@@ -1,0 +1,322 @@
+---
+title: "Part 2: Does systolic blood pressure rise more steeply with age in women than in men?"
+subtitle: "NHANES 2021-2023 – multivariable hypothesis test"
+output:
+  html_document:
+    theme: paper
+    highlight: tango
+    code_folding: show
+    toc: true
+    number_sections: true
+    toc_float: true
+    toc_depth: 3
+---
+
+# Libraries
+
+```{r Libraries, message=FALSE, warning=FALSE}
+#install.packages(c("tidyverse", "ggpubr", "car"))
+library(tidyverse)
+library(ggpubr)                     # ggqqplot()
+library(car)                        # vif(), Anova()
+library(MASS, exclude = "select")   # rlm(); exclude select() to avoid a conflict with dplyr
+```
+
+# Research question and hypothesis
+
+1) **Hypothesis:** does systolic blood pressure (SBP) rise more steeply with age in women than in men,
+   after adjusting for BMI and race/ethnicity?
+2) **Data needed:** SBP (outcome), age, sex, BMI, race/ethnicity.
+3) **Data types:**
+   * SBP: quantitative, continuous (outcome)
+   * age: quantitative, continuous (explanatory)
+   * sex: categorical, nominal, 2 groups (explanatory, effect modifier)
+   * BMI: quantitative, continuous (confounder)
+   * race/ethnicity: categorical, nominal, 6 groups (confounder)
+4) **Multivariate:** relationship between SBP and age, and whether it differs by sex (interaction),
+   corrected for confounders.
+5) **Test:** linear model (`lm()`) with an `age * sex` interaction, tested with a partial F-test
+   (`anova()`) comparing the model with and without the interaction.
+
+$H_0$: the age slope of SBP is the same in men and women (no age × sex interaction).
+
+$H_A$: the age slope of SBP differs between men and women.
+
+Significance level $\alpha$ = 0.05.
+
+# Data and preprocessing
+
+```{r Data}
+nh <- read_csv("C:/Users/mirth/GROUP PROJECT/Github_Demo/GroupProject_37/data/NHANES_20212023_merged_filtered 1.csv", show_col_types = FALSE)
+```
+
+```{r Preprocessing}
+# Step 1: adults (>= 20 years)
+step1 <- nh %>%
+  filter(RIDAGEYR >= 20)
+
+# Step 2: exclude pregnant women (RIDEXPRG = 1); NA = men / women > 44 y, keep them
+step2 <- step1 %>%
+  filter(is.na(RIDEXPRG) | RIDEXPRG != 1)
+
+# Step 3: create the variables; SBP = mean of the readings if at least 2 are available
+step3 <- step2 %>%
+  mutate(n_sbp = rowSums(!is.na(across(c(BPXOSY1, BPXOSY2, BPXOSY3)))),
+         SBP   = case_when(n_sbp >= 2 ~ rowMeans(across(c(BPXOSY1, BPXOSY2, BPXOSY3)), na.rm = TRUE)),
+         age   = RIDAGEYR,
+         age10 = (age - 50) / 10,     # per 10 years, centred at 50 years
+         sex   = factor(RIAGENDR, levels = c(1, 2), labels = c("male", "female")),
+         BMI   = BMXBMI,
+         race  = factor(RIDRETH3, levels = c(3, 4, 1, 2, 6, 7),
+                        labels = c("NH White", "NH Black", "Mexican American",
+                                   "Other Hispanic", "NH Asian", "Other/Multi")))
+
+# Step 4: only participants with a valid SBP
+step4 <- step3 %>%
+  drop_na(SBP)
+
+# Step 5: complete cases on all model variables
+NH_sbp <- step4 %>%
+  drop_na(SBP, age, sex, BMI, race) %>%
+  select(SEQN, SBP, age, age10, sex, BMI, race)
+
+# Number of participants after each step
+tibble(step = c("All NHANES 2021-2023 participants",
+                "Adults >= 20 years",
+                "Not pregnant",
+                "SBP available (>= 2 readings)",
+                "Complete cases (SBP, age, sex, BMI, race)"),
+       n = c(nrow(nh), nrow(step1), nrow(step2), nrow(step4), nrow(NH_sbp)))
+
+# Check the variable types: sex and race should be factors
+str(NH_sbp)
+```
+
+* Sex and race are stored as numbers in NHANES → converted to factors; the first level
+  (male, NH White) is the reference group.
+* `age10`: coefficients become "per 10 years", and the sex coefficient becomes the female–male
+  difference at age 50 instead of at age 0.
+* `drop_na()` only on the model variables → all models use exactly the same participants.
+
+As in the practicum, we check for implausible SBP values (< 50 or > 250 mmHg):
+
+```{r Plausible}
+summary(NH_sbp$SBP)
+NH_sbp %>% filter(SBP < 50 | SBP > 250) %>% nrow()   # 0 -> nothing to remove
+```
+
+# Describing the data
+
+```{r Describe}
+# Table 1 per sex
+NH_sbp %>%
+  group_by(sex) %>%
+  summarise(Total = n(),
+            mean_age = mean(age), sd_age = sd(age),
+            mean_SBP = mean(SBP), sd_SBP = sd(SBP),
+            SBP140_pct = 100 * mean(SBP >= 140),
+            mean_BMI = mean(BMI), sd_BMI = sd(BMI))
+
+# race/ethnicity per sex
+NH_sbp %>%
+  group_by(sex, race) %>%
+  summarise(Total = n(), .groups = "drop_last") %>%
+  mutate(pct = round(100 * Total / sum(Total), 1))
+
+# mean SBP per age group and sex (only for description; in the model age stays continuous)
+NH_sbp %>%
+  mutate(age_cat = case_when(age < 30 ~ "20-29", age < 40 ~ "30-39", age < 50 ~ "40-49",
+                             age < 60 ~ "50-59", age < 70 ~ "60-69", TRUE ~ "70-80")) %>%
+  group_by(age_cat, sex) %>%
+  summarise(mean_SBP = round(mean(SBP), 1), .groups = "drop") %>%
+  pivot_wider(names_from = sex, values_from = mean_SBP)
+```
+
+Distribution of SBP:
+
+```{r Normality}
+ggqqplot(NH_sbp$SBP) + ggtitle("Systolic blood pressure")
+```
+
+SBP is somewhat right-skewed. For a linear model the **residuals** should be approximately normal
+(checked below); with n > 5000 mild deviations are acceptable (central limit theorem).
+
+First look: a regression line per sex.
+
+```{r FirstLook}
+ggplot(NH_sbp, aes(x = age, y = SBP, color = sex)) +
+  geom_jitter(width = 0.4, alpha = 0.1, cex = 0.5) +
+  geom_smooth(method = "lm") +
+  scale_color_manual(values = c(male = "#257de0", female = "#f47230"), labels = c("Men", "Women")) +
+  theme_classic() +
+  labs(x = "Age (years)", y = "Systolic blood pressure (mmHg)", color = NULL)
+```
+
+The line for women is steeper. Now we test this, corrected for BMI and race/ethnicity.
+
+# Linear models
+
+```{r Models}
+lm_crude <- lm(SBP ~ age10 + sex, data = NH_sbp)               # crude
+lm_add   <- lm(SBP ~ age10 + sex + BMI + race, data = NH_sbp)  # adjusted, same slope for both sexes
+lm_int   <- lm(SBP ~ age10 * sex + BMI + race, data = NH_sbp)  # adjusted, own slope per sex
+
+summary(lm_int)
+confint(lm_int)
+```
+
+**Interpretation of `summary(lm_int)`** (reference = man, NH White):
+
+* `age10` = 2.52: in **men**, SBP increases by 2.5 mmHg per 10 years of age.
+* `sexfemale` = −5.36: at **age 50**, women have a 5.4 mmHg lower SBP than men.
+* `age10:sexfemale` = 3.00: in **women** the slope is 3.0 mmHg per 10 years **steeper**,
+  so the slope in women = 2.52 + 3.00 = 5.52 mmHg per 10 years.
+* `BMI` = 0.07: per extra BMI point, SBP increases by 0.07 mmHg.
+* `raceNH Black` = 6.49: NH Black participants have a 6.5 mmHg higher SBP than NH White participants.
+
+```{r R2}
+tibble(model  = c("crude", "additive", "interaction"),
+       R2     = c(summary(lm_crude)$r.squared, summary(lm_add)$r.squared, summary(lm_int)$r.squared),
+       adj_R2 = c(summary(lm_crude)$adj.r.squared, summary(lm_add)$adj.r.squared,
+                  summary(lm_int)$adj.r.squared))
+```
+
+## Main effects
+
+```{r MainEffects}
+Anova(lm_add, type = 2)   # does each variable contribute, given the other variables?
+```
+
+## Testing the hypothesis
+
+```{r Anova}
+anova(lm_add, lm_int)
+```
+
+The partial F-test compares the model without and with the interaction term
+(with 1 extra coefficient, F = t² of `age10:sexfemale`).
+
+## Slope in women
+
+Refit the model with women as reference group: then `age10` is the slope in women.
+
+```{r Slopes}
+lm_int_f <- lm(SBP ~ age10 * relevel(sex, ref = "female") + BMI + race, data = NH_sbp)
+coef(lm_int_f)["age10"]       # slope women
+confint(lm_int_f)["age10", ]  # 95% CI
+```
+
+At which age do the lines cross? (female–male difference = `sexfemale + age10:sexfemale × age10` = 0)
+
+```{r Crossing}
+b <- coef(lm_int)
+50 - 10 * b["sexfemale"] / b["age10:sexfemale"]   # ≈ 68 years
+```
+
+# Assumptions
+
+```{r Assumptions}
+par(mfrow = c(2, 2))
+plot(lm_int)
+par(mfrow = c(1, 1))
+
+vif(lm_add)   # on the model without interaction
+```
+
+1. **Residuals vs Fitted**: no clear curve, but the spread increases somewhat at higher fitted values.
+2. **Normal Q-Q**: deviation in the right tail; acceptable with n > 5000 (central limit theorem).
+3. **Scale-Location**: the red line goes up slightly → mild heteroscedasticity.
+4. **Residuals vs Leverage**: no point outside Cook's distance = 0.5.
+
+VIF: all values ≈ 1 (< 5), so no collinearity.
+
+# Sensitivity analyses
+
+Following the practicum's table "what to do if assumptions are violated". In each analysis we look
+at whether the interaction `age10:sexfemale` stays significant and of similar size.
+
+## Influential observations
+
+```{r Cook}
+sum(cooks.distance(lm_int) > 0.5)   # 0 -> no influential observations to remove
+```
+
+## Log transformation of the outcome (heteroscedasticity, skewed residuals)
+
+```{r Log}
+lm_int_log <- lm(log(SBP) ~ age10 * sex + BMI + race, data = NH_sbp)
+summary(lm_int_log)
+
+# back-transformation: (exp(beta) - 1) * 100 = % change per 10 years
+b_log <- coef(lm_int_log)
+(exp(b_log["age10"]) - 1) * 100                              # men   ≈ +1.9%
+(exp(b_log["age10"] + b_log["age10:sexfemale"]) - 1) * 100   # women ≈ +4.5%
+```
+
+## Robust regression (outliers, heavy tails)
+
+```{r Robust}
+lm_int_robust <- rlm(SBP ~ age10 * sex + BMI + race, data = NH_sbp)
+summary(lm_int_robust)   # no p-values; |t value| > 1.96 corresponds to p < 0.05
+```
+
+## Non-linear age effect
+
+```{r Quadratic}
+lm_add_quad <- lm(SBP ~ (age10 + I(age10^2)) + sex + BMI + race, data = NH_sbp)
+lm_int_quad <- lm(SBP ~ (age10 + I(age10^2)) * sex + BMI + race, data = NH_sbp)
+anova(lm_add_quad, lm_int_quad)   # does the age curve differ between men and women?
+```
+
+## Excluding the top-coded age (80 = "80 or older")
+
+```{r No80}
+NH_sbp_no80 <- NH_sbp %>% filter(age < 80)
+anova(lm(SBP ~ age10 + sex + BMI + race, data = NH_sbp_no80),
+      lm(SBP ~ age10 * sex + BMI + race, data = NH_sbp_no80))
+```
+
+# Figure for the report
+
+Adjusted SBP by age and sex from `lm_int` (BMI at its mean, race = NH White), with 95% CI:
+
+```{r Figure}
+newdata <- expand_grid(age = 20:80, sex = factor(c("male", "female"), levels = c("male", "female"))) %>%
+  mutate(age10 = (age - 50) / 10,
+         BMI   = mean(NH_sbp$BMI),
+         race  = factor("NH White", levels = levels(NH_sbp$race)))
+
+pred <- bind_cols(newdata, as_tibble(predict(lm_int, newdata, interval = "confidence")))
+
+fig1 <- ggplot() +
+  geom_jitter(data = NH_sbp, aes(x = age, y = SBP, color = sex), width = 0.4, alpha = 0.08, cex = 0.4) +
+  geom_ribbon(data = pred, aes(x = age, ymin = lwr, ymax = upr, fill = sex), alpha = 0.25) +
+  geom_line(data = pred, aes(x = age, y = fit, color = sex), linewidth = 1.1) +
+  scale_color_manual(values = c(male = "#257de0", female = "#f47230"), labels = c("Men", "Women")) +
+  scale_fill_manual(values = c(male = "#257de0", female = "#f47230"), labels = c("Men", "Women")) +
+  coord_cartesian(ylim = c(95, 160)) +
+  theme_classic() +
+  labs(x = "Age (years)", y = "Adjusted systolic blood pressure (mmHg, 95% CI)",
+       color = NULL, fill = NULL) +
+  theme(legend.position = "top")
+fig1
+
+ggsave("Fig1_SBP_age_sex.png", fig1, width = 15, height = 10, units = "cm", device = "png")
+```
+
+# Conclusion
+
+A **multivariable linear regression** with an **age × sex interaction**, adjusted for **BMI** and
+**race/ethnicity**, with significance level $\alpha$ = **0.05**, showed that systolic blood pressure
+rises significantly more steeply with age in **women (n = 3 144)** than in **men (n = 2 617)**.
+SBP increased by **5.5 mmHg per 10 years** in women (95% CI 5.2–5.9) and by **2.5 mmHg per
+10 years** in men (95% CI 2.2–2.9), a difference of **3.0 mmHg per 10 years** (95% CI 2.5–3.5);
+**F(1, 5751) = 142.6, p < 2.2e-16**, so the null hypothesis is rejected. At age 50 women have a
+5.4 mmHg lower SBP than men, but the lines cross at about **68 years**. The result was robust to
+log transformation, robust regression, a quadratic age term and exclusion of the top-coded age.
+The model explains 19.2% of the variance in SBP. Remark that antihypertensive medication use was not
+available and the data are cross-sectional.
+
+```{r Session}
+sessionInfo()
+```
