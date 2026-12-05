@@ -8,7 +8,7 @@ Research question: Do men and women differ in cardiovascualr and metabolic measu
 library(ggplot2)
 
 ## ---- 0. SETTINGS ----------------------------------------------------
-nh <- "C:/Users/larav/Documents/Group 37_project_LSAoBD/GroupProject_37/data/NHANES_20212023_merged_filtered 1.csv"  # adjust name/path
+nh <- "C:/Users/larav/Documents/Group 37_project_LSAoBD/GroupProject_37/data/NHANES_20212023_merged_filtered 1.csv"
 age_var   <- "age"
 
 max_missing <- 0.60  # fasting labs are measured in a subsample by design
@@ -53,10 +53,10 @@ lookup <- c(
   "Triglycerides (fasting)" = "LBXTLG",
   "Glucose (fasting)" = "LBXGLU", "Insulin (fasting)" = "LBXIN",
   "HbA1c" = "LBXGH", "hs-CRP" = "LBXHSCRP", "Uric acid" = "LBXSUA",
-  "Creatinine" = "LBXSCR", "Blood urea nitrogen" = "LBXSBU",
+  "Creatinine (urine)" = "URXUCR", "Blood urea nitrogen" = "LBXSBU",
   "Urine albumin-creatinine ratio" = "URDACT",
   "ALT" = "LBXSATSI", "AST" = "LBXSASSI", "GGT" = "LBXSGTSI",
-  "Albumin" = "LBXSAL"
+  "Albumin (urine)" = "URXUMS", "Cotinine" = "LBXCOT", "Total bilirubin" = "LBXSTB", "Hematocrit" = "LBXHCT"
 )
 for (nm in names(lookup)) nh_dat[[nm]] <- nh_dat[[lookup[[nm]]]]
 features <- names(lookup)
