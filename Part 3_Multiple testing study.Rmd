@@ -1,0 +1,227 @@
+---
+title: "Part 3: Multiple testing study"
+output: html_notebook
+Research question: Do men and women differ in cardiovascualr and metabolic measurements?
+---
+
+```{r}
+library(ggplot2)
+
+## ---- 0. SETTINGS ----------------------------------------------------
+nh <- "C:/Users/larav/Documents/Group 37_project_LSAoBD/GroupProject_37/data/NHANES_20212023_merged_filtered 1.csv"
+age_var   <- "age"
+
+max_missing <- 0.60  # fasting labs are measured in a subsample by design
+max_mode    <- 0.95  # remove feature if one value occurs in more than 95%
+min_unique  <- 5     # remove feature with fewer than 5 distinct values
+alpha       <- 0.05  # FDR level
+```
+
+```{r}
+## ---- 1. Load and prepare the data -----------------------------------
+nh_raw <- read.csv(nh, stringsAsFactors = FALSE)
+
+# Study population: adults (20+), attended the examination, not pregnant
+nh_dat <- nh_raw[nh_raw$RIDAGEYR >= 20 & nh_raw$RIDSTATR == 2 &
+             !(nh_raw$RIDEXPRG %in% 1), ]
+
+# RIAGENDR: 1 = male, 2 = female. Women are the reference group.
+nh_dat$sex_f <- factor(nh_dat$RIAGENDR, levels = c(2, 1),
+                    labels = c("Female", "Male"))
+nh_dat$age <- nh_dat$RIDAGEYR  # NHANES records ages above 80 as 80
+
+# Average the repeated blood pressure and pulse readings
+mean_of <- function(cols) {
+  m <- rowMeans(nh_dat[, cols], na.rm = TRUE)
+  m[is.nan(m)] <- NA
+  m
+}
+nh_dat$SBP   <- mean_of(paste0("BPXOSY", 1:3))
+nh_dat$DBP   <- mean_of(paste0("BPXODI", 1:3))
+nh_dat$Pulse <- mean_of(paste0("BPXOPLS", 1:3))
+nh_dat$WHR   <- nh_dat$BMXWAIST / nh_dat$BMXHIP
+```
+
+```{r}
+# Candidate features: readable name = NHANES column
+lookup <- c(
+  "BMI" = "BMXBMI", "Waist circumference" = "BMXWAIST",
+  "Hip circumference" = "BMXHIP", "Waist-hip ratio" = "WHR",
+  "Systolic BP" = "SBP", "Diastolic BP" = "DBP", "Pulse" = "Pulse",
+  "Total cholesterol" = "LBXTC", "HDL cholesterol" = "LBDHDD",
+  "LDL cholesterol (fasting)" = "LBDLDL",
+  "Triglycerides (fasting)" = "LBXTLG",
+  "Glucose (fasting)" = "LBXGLU", "Insulin (fasting)" = "LBXIN",
+  "HbA1c" = "LBXGH", "hs-CRP" = "LBXHSCRP", "Uric acid" = "LBXSUA",
+  "Creatinine (urine)" = "URXUCR", "Blood urea nitrogen" = "LBXSBU",
+  "Urine albumin-creatinine ratio" = "URDACT",
+  "ALT" = "LBXSATSI", "AST" = "LBXSASSI", "GGT" = "LBXSGTSI",
+  "Albumin (urine)" = "URXUMS", "Cotinine" = "LBXCOT", "Total bilirubin" = "LBXSTB", "Hematocrit" = "LBXHCT"
+)
+for (nm in names(lookup)) nh_dat[[nm]] <- nh_dat[[lookup[[nm]]]]
+features <- names(lookup)
+
+cat("Participants per group:\n"); print(table(nh_dat$sex_f))
+```
+
+## ---- 2. Contrast of interest and model ------------------------------
+# Contrast: Male - Female
+# Model per feature j:  z_j = b0 + b1 * Male + b2 * age + error
+#   z_j = the feature (log2-transformed if strongly right-skewed),
+#         divided by its overall standard deviation
+#   H0: b1 = 0   versus   H1: b1 != 0   (two-sided t-test)
+# Without age_var the model is z_j = b0 + b1 * Male + error
+
+```{r}
+## ---- 3. Unsupervised filtering (sex labels are NOT used) ------------
+filter_info <- do.call(rbind, lapply(features, function(f) {
+  x   <- nh_dat[[f]]
+  obs <- x[is.finite(x)]
+  data.frame(
+    feature  = f,
+    missing  = mean(!is.finite(x)),
+    mode_fr  = if (length(obs)) max(table(obs)) / length(obs) else 1,
+    n_unique = length(unique(obs))
+  )
+}))
+filter_info$keep <- with(filter_info,
+  missing <= max_missing & mode_fr <= max_mode & n_unique >= min_unique)
+
+kept <- filter_info$feature[filter_info$keep]
+
+cat("\nFeatures before filtering:", length(features),
+    "\nFeatures removed:         ", sum(!filter_info$keep),
+    "\nFeatures tested:          ", length(kept), "\n")
+if (any(!filter_info$keep)) print(filter_info[!filter_info$keep, ])
+if (length(kept) < 20) stop("Fewer than 20 features left; the assignment needs at least 20.")
+```
+```{r}
+## ---- 4. Fit one linear model per feature ----------------------------
+skewness <- function(x) mean((x - mean(x))^3) / sd(x)^3
+
+fit_feature <- function(f) {
+  y <- nh_dat[[f]]
+  y[!is.finite(y)] <- NA
+
+  # Transformation is decided on all participants pooled (label-free)
+  obs <- y[!is.na(y)]
+  use_log <- all(obs > 0) && skewness(obs) > 1
+  if (use_log) y <- log2(y)
+
+  sd_y <- sd(y, na.rm = TRUE)
+  d <- data.frame(z = y / sd_y, sex = nh_dat$sex_f)
+  form <- z ~ sex
+  if (!is.null(age_var)) {
+    d$age <- nh_dat[[age_var]]
+    form <- z ~ sex + age
+  }
+  d <- d[complete.cases(d), ]
+
+  model <- lm(form, data = d)
+  est <- coef(summary(model))["sexMale", ]
+  ci  <- confint(model)["sexMale", ]
+
+  data.frame(
+    feature  = f,
+    log2     = use_log,
+    n_female = sum(d$sex == "Female"),
+    n_male   = sum(d$sex == "Male"),
+    estimate = unname(est["Estimate"]),   # difference in SD units
+    # Original units: difference (men - women), or ratio (men / women) if log2
+    original = unname(if (use_log) 2^(est["Estimate"] * sd_y)
+                      else est["Estimate"] * sd_y),
+    ci_low   = unname(ci[1]),
+    ci_high  = unname(ci[2]),
+    t_value  = unname(est["t value"]),
+    p_value  = unname(est["Pr(>|t|)"])
+  )
+}
+
+results <- do.call(rbind, lapply(kept, fit_feature))
+```
+
+```{r}
+## ---- 5. Multiple testing correction ---------------------------------
+# Primary: Benjamini-Hochberg (controls the false discovery rate)
+# Sensitivity: Bonferroni (controls the family-wise error rate)
+results$p_BH         <- p.adjust(results$p_value, method = "BH")
+results$p_bonferroni <- p.adjust(results$p_value, method = "bonferroni")
+results$significant  <- results$p_BH < alpha
+results$direction    <- ifelse(!results$significant, "Not significant",
+                        ifelse(results$estimate > 0, "Higher in men",
+                                                     "Higher in women"))
+results <- results[order(results$p_value), ]
+
+cat("\nTests performed:            ", nrow(results),
+    "\nRaw p <", alpha, ":              ", sum(results$p_value < alpha),
+    "\nSignificant after BH:       ", sum(results$significant),
+    "\nSignificant after Bonferroni:", sum(results$p_bonferroni < alpha), "\n\n")
+print(results, row.names = FALSE, digits = 3)
+write.csv(results, "part3_results.csv", row.names = FALSE)
+```
+```{r}
+## ---- 6. Visualisations ----------------------------------------------
+cols <- c("Higher in men" = "turquoise", "Higher in women" = "red",
+          "Not significant" = "black")
+
+# 6a. Forest plot: effect size and uncertainty for every feature
+forest <- ggplot(results,
+                 aes(x = estimate, y = reorder(feature, estimate),
+                     colour = direction)) +
+  geom_vline(xintercept = 0, linetype = "dashed") +
+  geom_errorbar(aes(xmin = ci_low, xmax = ci_high),
+                width = 0.3, orientation = "y") +
+  geom_point(size = 2) +
+  scale_colour_manual(values = cols) +
+  labs(title = "Sex differences in cardiovascular and metabolic measurements",
+       subtitle = "Colour: BH-adjusted significance; bars: unadjusted 95% CI",
+       x = "Difference, men - women (SD units)", y = NULL, colour = NULL) +
+  theme_bw() +
+  theme(legend.position = "bottom")
+
+# 6b. Volcano plot: effect size versus evidence
+volcano <- ggplot(results,
+                  aes(x = estimate, y = -log10(pmax(p_BH, 1e-300)), colour = direction)) +
+  geom_hline(yintercept = -log10(alpha), linetype = "dashed") +
+  geom_point(size = 2.5) +
+  geom_text(data = head(results, 10), aes(label = feature),
+            vjust = -0.7, size = 3, show.legend = FALSE,
+            check_overlap = TRUE) +
+  scale_colour_manual(values = cols) +
+  labs(title = "Volcano plot: Men versus Women",
+       x = "Difference, men - women (SD units)",
+       y = "-log10(BH-adjusted p-value)", colour = NULL) +
+  theme_bw() +
+  theme(legend.position = "bottom")
+
+print(forest)
+print(volcano)
+ggsave("part3_forest.png", forest, width = 8,
+       height = max(6, 0.25 * nrow(results)), dpi = 300)
+ggsave("part3_volcano.png", volcano, width = 8, height = 6, dpi = 300)
+```
+```{r}
+## ---- 7. Interpretation ----------------------------------------------
+sig <- results[results$significant, ]
+adj <- if (is.null(age_var)) "" else ", adjusted for age"
+
+cat("\n--- Interpretation ---\n")
+cat(sprintf(
+  "We tested %d features for a difference between men and women%s.\n",
+  nrow(results), adj))
+cat(sprintf(
+  "%d features differed significantly at a BH false discovery rate of %.0f%%.\n",
+  nrow(sig), 100 * alpha))
+cat("Higher in men:  ",
+    paste(sig$feature[sig$estimate > 0], collapse = ", "), "\n")
+cat("Higher in women:",
+    paste(sig$feature[sig$estimate < 0], collapse = ", "), "\n")
+cat(sprintf(paste0(
+  "Among the features called significant, the expected proportion of false\n",
+  "discoveries is controlled at %.0f%% (under the assumptions of the method).\n",
+  "A non-significant result does not show that men and women are equal.\n",
+  "These are observational associations and do not show that sex itself\n",
+  "causes the differences.\n"), 100 * alpha))
+```
+
+
