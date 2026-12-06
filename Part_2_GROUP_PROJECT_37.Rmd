@@ -33,7 +33,7 @@ library(MASS, exclude = "select")   # rlm(); exclude select() to avoid a conflic
    * sex: categorical, nominal, 2 groups (explanatory, effect modifier)
    * BMI: quantitative, continuous (confounder)
    * race/ethnicity: categorical, nominal, 6 groups (confounder)
-4) **Multivariate:** relationship between SBP and age, and whether it differs by sex (interaction),
+4) **Multivariable:** relationship between SBP and age, and whether it differs by sex (interaction),
    corrected for confounders.
 5) **Test:** linear model (`lm()`) with an `age * sex` interaction, tested with a partial F-test
    (`anova()`) comparing the model with and without the interaction.
@@ -43,6 +43,19 @@ $H_0$: the age slope of SBP is the same in men and women (no age × sex interact
 $H_A$: the age slope of SBP differs between men and women.
 
 Significance level $\alpha$ = 0.05.
+
+**Why this question?** Blood pressure is known to rise with age, but the rate of increase
+may not be the same in men and women. In the exploration phase of this dataset (see
+"First look"), the regression line of systolic blood pressure (SBP) against age was
+visibly steeper in women than in men, while men had the higher SBP at younger ages. This
+observation, together with a plausible biological explanation (for example hormonal
+changes around the menopause), motivated us to test whether the age slope differs
+between the sexes, independent of BMI and race/ethnicity, which both differ between
+groups and influence blood pressure.
+
+**Exploratory nature.** The hypothesis was formed after looking at the data and is tested on the
+same data. The p-value should therefore be interpreted with caution (circular reasoning). To
+check this, we repeated the test in two random halves of the data (see "Sensitivity analyses").
 
 # Data and preprocessing
 
@@ -91,6 +104,19 @@ tibble(step = c("All NHANES 2021-2023 participants",
 # Check the variable types: sex and race should be factors
 str(NH_sbp)
 ```
+```{r}
+# Missing values per model variable, among participants with a valid SBP
+step4 %>%
+  summarise(across(c(SBP, age, sex, BMI, race), ~ sum(is.na(.)))) %>%
+  pivot_longer(everything(), names_to = "variable", values_to = "n_missing")
+```
+
+**Missing values.** Of the 7,768 non-pregnant adults, 1,950 have no (or only one) blood
+pressure reading and are excluded. These participants are probably not examined in the mobile
+examination centre, since blood pressure is part of the examination component. They resemble
+the included participants in age (mean 52.8 vs 54.1 years) and sex (56.7% vs 54.6% women), so
+we do not expect strong selection bias, but we cannot exclude it. A further 57 participants
+miss BMI and are excluded (complete-case analysis). Age, sex and race/ethnicity are complete.
 
 * Sex and race are stored as numbers in NHANES → converted to factors; the first level
   (male, NH White) is the reference group.
@@ -230,10 +256,29 @@ vif(lm_add)   # on the model without interaction
 
 VIF: all values ≈ 1 (< 5), so no collinearity.
 
+**Independence.** A linear model assumes that observations are independent. This cannot be
+tested with a diagnostic plot. NHANES participants are sampled in clusters (primary sampling units
+within strata), so observations within a cluster may be slightly correlated. This would mostly make
+our standard errors somewhat too small. Given the very small p-value of the interaction
+($p < 10^{-30}$) we consider the conclusion robust, but a design-based analysis with the survey weights
+would be the proper confirmation.
+
 # Sensitivity analyses
 
 Following the practicum's table "what to do if assumptions are violated". In each analysis we look
 at whether the interaction `age10:sexfemale` stays significant and of similar size.
+
+```{r}
+set.seed(2026)
+half <- sample(nrow(NH_sbp), nrow(NH_sbp) / 2)
+
+lm_halfA <- lm(SBP ~ age10 * sex + BMI + race, data = NH_sbp[half, ])
+lm_halfB <- lm(SBP ~ age10 * sex + BMI + race, data = NH_sbp[-half, ])
+
+summary(lm_halfA)$coefficients["age10:sexfemale", ]
+summary(lm_halfB)$coefficients["age10:sexfemale", ]
+```
+
 
 ## Influential observations
 
@@ -274,6 +319,9 @@ anova(lm_add_quad, lm_int_quad)   # does the age curve differ between men and wo
 NH_sbp_no80 <- NH_sbp %>% filter(age < 80)
 anova(lm(SBP ~ age10 + sex + BMI + race, data = NH_sbp_no80),
       lm(SBP ~ age10 * sex + BMI + race, data = NH_sbp_no80))
+lm_no80 <- lm(SBP ~ age10 * sex + BMI + race, data = NH_sbp_no80)
+summary(lm_no80)$coefficients["age10:sexfemale", ]
+confint(lm_no80)["age10:sexfemale", ]
 ```
 
 # Figure for the report
@@ -313,9 +361,26 @@ SBP increased by **5.5 mmHg per 10 years** in women (95% CI 5.2–5.9) and by **
 10 years** in men (95% CI 2.2–2.9), a difference of **3.0 mmHg per 10 years** (95% CI 2.5–3.5);
 **F(1, 5751) = 142.6, p < 2.2e-16**, so the null hypothesis is rejected. At age 50 women have a
 5.4 mmHg lower SBP than men, but the lines cross at about **68 years**. The result was robust to
-log transformation, robust regression, a quadratic age term and exclusion of the top-coded age.
+log transformation, robust regression, a quadratic age term, exclusion of the top-coded age, and in two random halves of the data.
 The model explains 19.2% of the variance in SBP. Remark that antihypertensive medication use was not
 available and the data are cross-sectional.
+
+**Limitations.**
+1. *Exploratory design:* the hypothesis was generated and tested on the same data.
+2. *Cross-sectional data:* the age slope compares different people of different ages, not the same
+   people over time. Cohort effects and survivor bias are possible (older men with high
+   blood pressure may have died earlier).
+3. *No medication data:* treatment for hypertension is not available. This lowers SBP in treated
+   (mostly older) participants and may flatten the age slope.
+4. *Cuff size not adjusted:* blood pressure was measured oscillometrically, and a cuff that
+   does not fit the arm biases the reading. Cuff size was not included in the model.
+5. *Survey design ignored:* NHANES uses a complex sampling design with weights, strata and
+   clusters. We did not apply these, so the results describe this sample and not directly the
+   US adult population.
+6. *Race/ethnicity* is self-reported and acts as a proxy for social, environmental and genetic factors.
+7. *Top-coded age:* everyone aged 80 or older is coded as 80 (checked in the sensitivity analysis).
+8. *Modest explained variance:* the model explains 19.2% of the variance in SBP.
+
 
 ```{r Session}
 sessionInfo()
