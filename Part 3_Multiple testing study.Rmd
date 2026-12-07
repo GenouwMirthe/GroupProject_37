@@ -5,7 +5,9 @@ Research question: Do men and women differ in cardiovascualr and metabolic measu
 ---
 
 ```{r}
+install.packages("sandwich")
 library(ggplot2)
+library(sandwich)
 
 ## ---- 0. SETTINGS ----------------------------------------------------
 nh <- "C:/Users/larav/Documents/Group 37_project_LSAoBD/GroupProject_37/data/NHANES_20212023_merged_filtered 1.csv"
@@ -66,11 +68,11 @@ cat("Participants per group:\n"); print(table(nh_dat$sex_f))
 
 ## ---- 2. Contrast of interest and model ------------------------------
 # Contrast: Male - Female
-# Model per feature j:  z_j = b0 + b1 * Male + b2 * age + error
-#   z_j = the feature (log2-transformed if strongly right-skewed),
+# Model per feature y:  z_y = b0 + b1 * Male + b2 * age + error
+#   z_y = the feature (log2-transformed if strongly right-skewed),
 #         divided by its overall standard deviation
-#   H0: b1 = 0   versus   H1: b1 != 0   (two-sided t-test)
-# Without age_var the model is z_j = b0 + b1 * Male + error
+#   H0: b1 = 0   VS   H1: b1 != 0   (two-sided t-test)
+# Without age_var the model is z_y = b0 + b1 * Male + error
 
 ```{r}
 ## ---- 3. Unsupervised filtering (sex labels are NOT used) ------------
@@ -160,6 +162,75 @@ print(results, row.names = FALSE, digits = 3)
 write.csv(results, "part3_results.csv", row.names = FALSE)
 ```
 ```{r}
+
+## ---- 5b. Model diagnostics and robust sensitivity analysis ----------
+# Rationale: with ~5,000 participants, formal tests (Shapiro-Wilk,
+# Breusch-Pagan) reject for trivial deviations, so we look at the SIZE
+# of the deviations instead and check that conclusions are robust.
+refit <- function(f) {
+  y <- nh_dat[[f]]; y[!is.finite(y)] <- NA
+  obs <- y[!is.na(y)]
+  if (all(obs > 0) && skewness(obs) > 1) y <- log2(y)
+  d <- data.frame(z = y / sd(y, na.rm = TRUE), sex = nh_dat$sex_f, age = nh_dat$age)
+  d <- d[complete.cases(d), ]
+  list(d = d, m = lm(z ~ sex + age, data = d))
+}
+
+have_sandwich <- requireNamespace("sandwich", quietly = TRUE)
+if (!have_sandwich) message("Package 'sandwich' not installed: robust SEs skipped.")
+
+diag_rows <- list(); plot_rows <- list()
+for (f in results$feature) {
+  fit <- refit(f); d <- fit$d; m <- fit$m
+  r <- rstandard(m)
+  row <- data.frame(
+    feature       = f,
+    resid_skew    = skewness(r),                 # 0 = symmetric
+    resid_exkurt  = mean(r^4) - 3,               # 0 = normal tails
+    sd_ratio_M_F  = sd(r[d$sex == "Male"]) / sd(r[d$sex == "Female"]),  # 1 = equal variance
+    p_age_squared = summary(lm(z ~ sex + age + I(age^2),
+                               data = d))$coefficients["I(age^2)", 4],  # linearity in age
+    max_cooks     = max(cooks.distance(m))
+  )
+  if (have_sandwich) {
+    b  <- coef(m)["sexMale"]
+    se <- sqrt(diag(sandwich::vcovHC(m, type = "HC3")))["sexMale"]
+    row$p_robust <- 2 * pt(-abs(b / se), df.residual(m))
+  }
+  diag_rows[[f]]  <- row
+  plot_rows[[f]]  <- data.frame(feature = f, fitted = fitted(m), resid = r)
+}
+diagnostics <- do.call(rbind, diag_rows)
+if (have_sandwich) {
+  diagnostics$p_robust_BH <- p.adjust(diagnostics$p_robust, method = "BH")
+  chk <- merge(results[, c("feature", "significant")], diagnostics[, c("feature", "p_robust_BH")])
+  cat("\nSignificant after BH, classical SEs:", sum(results$significant),
+      "\nSignificant after BH, robust SEs:   ", sum(chk$p_robust_BH < alpha),
+      "\nFeatures whose conclusion changes:  ",
+      paste(chk$feature[chk$significant != (chk$p_robust_BH < alpha)], collapse = ", "), "\n")
+}
+print(diagnostics, row.names = FALSE, digits = 3)
+write.csv(diagnostics, "part3_diagnostics.csv", row.names = FALSE)
+
+pdat <- do.call(rbind, plot_rows)
+qq <- ggplot(pdat, aes(sample = resid)) +
+  stat_qq(size = 0.3, alpha = 0.4) + stat_qq_line(colour = "red") +
+  facet_wrap(~ feature, scales = "free") +
+  labs(title = "QQ plots of standardised residuals",
+       x = "Theoretical quantiles", y = "Sample quantiles") + theme_bw()
+rvf <- ggplot(pdat, aes(fitted, resid)) +
+  geom_point(size = 0.3, alpha = 0.3) + geom_hline(yintercept = 0, colour = "red") +
+  facet_wrap(~ feature, scales = "free") +
+  labs(title = "Residuals versus fitted values",
+       x = "Fitted value", y = "Standardised residual") + theme_bw()
+ggsave("part3_diag_qq.png", qq, width = 12, height = 10, dpi = 200)
+ggsave("part3_diag_resid_vs_fitted.png", rvf, width = 12, height = 10, dpi = 200)
+```
+
+
+
+
+```{r}
 ## ---- 6. Visualisations ----------------------------------------------
 cols <- c("Higher in men" = "turquoise", "Higher in women" = "red",
           "Not significant" = "black")
@@ -200,28 +271,3 @@ ggsave("part3_forest.png", forest, width = 8,
        height = max(6, 0.25 * nrow(results)), dpi = 300)
 ggsave("part3_volcano.png", volcano, width = 8, height = 6, dpi = 300)
 ```
-```{r}
-## ---- 7. Interpretation ----------------------------------------------
-sig <- results[results$significant, ]
-adj <- if (is.null(age_var)) "" else ", adjusted for age"
-
-cat("\n--- Interpretation ---\n")
-cat(sprintf(
-  "We tested %d features for a difference between men and women%s.\n",
-  nrow(results), adj))
-cat(sprintf(
-  "%d features differed significantly at a BH false discovery rate of %.0f%%.\n",
-  nrow(sig), 100 * alpha))
-cat("Higher in men:  ",
-    paste(sig$feature[sig$estimate > 0], collapse = ", "), "\n")
-cat("Higher in women:",
-    paste(sig$feature[sig$estimate < 0], collapse = ", "), "\n")
-cat(sprintf(paste0(
-  "Among the features called significant, the expected proportion of false\n",
-  "discoveries is controlled at %.0f%% (under the assumptions of the method).\n",
-  "A non-significant result does not show that men and women are equal.\n",
-  "These are observational associations and do not show that sex itself\n",
-  "causes the differences.\n"), 100 * alpha))
-```
-
-
