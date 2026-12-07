@@ -207,7 +207,6 @@ for (i in seq_len(nrow(special))) {
 ```
 
 ### 4.2) missing values per variable
-This is an underestimation, because many variables have the answers 'don't know' and 'refused', but these need to be converted to NA.
 ```{r}
 miss_overzicht <- miss_var_summary(df) |>
   arrange(desc(pct_miss))
@@ -224,7 +223,13 @@ miss_overzicht |>
 ### 4.3) visualise missing values
 ```{r}
 # Missing values per variable
-gg_miss_var(df)
+gg_miss_var(df) +
+  labs(
+    title = "Missing values per variable",
+    x = "Variables",
+    y = "Percentage missing"
+  ) +
+  theme_minimal()
 ```
 
 ### 4.4) missing values per respondent
@@ -271,22 +276,6 @@ variable_types |>
   count(class, sort = TRUE)
 ```
 
-### 5.3) check categorical variables
-We inspect a few general demographic and survey variables
-```{r}
-# Gender
-table(df$RIAGENDR, useNA = "ifany")
-
-# Race/ethnicity
-table(df$RIDRETH1, useNA = "ifany")
-
-# Education
-table(df$DMDEDUC2, useNA = "ifany")
-
-# Interview/examination status
-table(df$RIDSTATR, useNA = "ifany")
-```
-
 ## 6) survey design variables
 ### 6.1) check whether design variables are present
 ```{r}
@@ -331,19 +320,87 @@ sum(is.na(df$WTMEC2YR))
 ```
 
 # specific pre-processing
-# 1) variabeles used
+## 1) create derived variables
 ```{r}
-df_sub <- df %>% select(
-  SEQN, RIDAGEYR, RIAGENDR, RIDRETH3, RIDEXPRG,
-  BMXBMI, BMXHT, BMXWAIST, BMXARMC, BMXWT,
-  BPXOSY1, BPXOSY2, BPXOSY3, BPXODI1, BPXODI2, BPXODI3,
-  BPXOPLS1, BPXOPLS2, BPXOPLS3,
-  INDFMPIR, LBXCOT, LBXHCT, URXUMS, LBXIN, LBXSGL, LBXSTB, URXUCR, LBXTC
-)
+# Function to calculate the row mean
+mean_of <- function(cols) {
+  m <- rowMeans(df[, cols, drop = FALSE], na.rm = TRUE)
+  m[is.nan(m)] <- NA
+  m
+}
+
+# Create derived variables
+df$SBP <- mean_of(paste0("BPXOSY", 1:3))
+df$DBP <- mean_of(paste0("BPXODI", 1:3))
+df$Pulse <- mean_of(paste0("BPXOPLS", 1:3))
+
+# Calculate waist-to-hip ratio
+df$WHR <- df$BMXWAIST / df$BMXHIP
 ```
 
-# 2) data types
-### 2.1) inspect data types
+## 2) select variables
+```{r}
+selected_vars <- c(
+  "SEQN",
+  "RIDAGEYR",
+  "RIDEXPRG",
+  "RIAGENDR",
+  "RIDRETH3",
+  "BMXBMI",
+  "BPXOSY1",
+  "BPXOSY2",
+  "BPXOSY3",
+  "BMXWAIST",
+  "BMXHIP",
+  "WHR",
+  "SBP",
+  "DBP",
+  "Pulse",
+  "LBXTC",
+  "LBDHDD",
+  "LBDLDL",
+  "LBXTLG",
+  "LBXGLU",
+  "LBXIN",
+  "LBXGH",
+  "LBXHSCRP",
+  "LBXSUA",
+  "URXUCR",
+  "LBXSBU",
+  "URDACT",
+  "LBXSATSI",
+  "LBXSASSI",
+  "LBXSGTSI",
+  "URXUMS",
+  "LBXCOT",
+  "LBXSTB",
+  "LBXHCT",
+  "BMXHT",
+  "BMXARMC",
+  "BPXODI1",
+  "BPXODI2",
+  "BPXODI3",
+  "BPXOPLS1",
+  "BPXOPLS2",
+  "BPXOPLS3",
+  "INDFMPIR",
+  "LBXSGL",
+  "BMXWT"
+)
+
+# Check whether all variables are available
+missing_vars <- setdiff(selected_vars, names(df))
+
+if (length(missing_vars) > 0) {
+  stop(paste("Missing variables:", paste(missing_vars, collapse = ", ")))
+}
+
+# Select the variables
+df_sub <- df %>%
+  select(all_of(selected_vars))
+```
+
+## 3) inspect data types
 ```{r}
 variable_types <- tibble(
   variable = names(df_sub),
@@ -353,17 +410,148 @@ variable_types <- tibble(
 variable_types
 ```
 
-### 2.2) change categorical variables
+## 4) convert categorical variables
 ```{r}
 df_sub <- df_sub %>%
-  mutate(across(c(RIAGENDR, RIDRETH3, RIDEXPRG), factor))
+  mutate(
+    across(
+      c(RIAGENDR, RIDRETH3, RIDEXPRG),
+      factor
+    )
+  )
 
-# control
+# Check updated data types
 variable_types <- tibble(
   variable = names(df_sub),
   class = map_chr(df_sub, ~ class(.x)[1])
 )
 
 variable_types
+```
+
+## 5) investigate missing values
+```{r}
+# Missing values per variable
+miss_selected <- miss_var_summary(df_sub) %>%
+  arrange(desc(pct_miss))
+
+miss_selected
+
+# Visualise missing values
+gg_miss_var(df_sub)
+
+# Missing values per respondent
+missing_per_person <- rowMeans(is.na(df_sub %>% select(-SEQN))) * 100
+
+summary(missing_per_person)
+
+# Histogram
+ggplot(
+  tibble(pct_missing = missing_per_person),
+  aes(x = pct_missing)
+) +
+  geom_histogram(bins = 30) +
+  labs(
+    title = "Missing values per respondent",
+    x = "Percentage of missing values",
+    y = "Number of respondents"
+  ) +
+  theme_minimal()
+```
+
+## 6) identify possible outliers
+```{r}
+# Select numerical variables, excluding the respondent ID
+numeric_data <- df_sub %>%
+  select(where(is.numeric), -SEQN)
+
+# Calculate IQR limits and number of possible outliers
+outlier_summary <- numeric_data %>%
+  pivot_longer(
+    cols = everything(),
+    names_to = "variable",
+    values_to = "value"
+  ) %>%
+  group_by(variable) %>%
+  summarise(
+    Q1 = quantile(value, 0.25, na.rm = TRUE),
+    Q3 = quantile(value, 0.75, na.rm = TRUE),
+    IQR = IQR(value, na.rm = TRUE),
+    lower_limit = Q1 - 1.5 * IQR,
+    upper_limit = Q3 + 1.5 * IQR,
+    n_outliers = sum(
+      value < lower_limit | value > upper_limit,
+      na.rm = TRUE
+    ),
+    .groups = "drop"
+  )
+
+outlier_summary
+```
+
+## 7) examine distributions and correlations
+```{r}
+# Histograms of numerical variables
+df_sub %>%
+  select(where(is.numeric), -SEQN) %>%
+  pivot_longer(
+    cols = everything(),
+    names_to = "variable",
+    values_to = "value"
+  ) %>%
+  ggplot(aes(x = value)) +
+  geom_histogram(bins = 30) +
+  facet_wrap(~ variable, scales = "free") +
+  labs(
+    title = "Distributions of selected numerical variables",
+    x = "Value",
+    y = "Frequency"
+  ) +
+  theme_minimal()
+
+# Correlation matrix
+cor_data <- df_sub %>%
+  select(where(is.numeric), -SEQN)
+
+cor_matrix <- cor(
+  cor_data,
+  use = "pairwise.complete.obs",
+  method = "spearman"
+)
+
+# Visualise correlations
+cor_long <- as.data.frame(as.table(cor_matrix))
+
+ggplot(cor_long, aes(Var1, Var2, fill = Freq)) +
+  geom_tile() +
+  scale_fill_gradient2(
+    low = "blue",
+    mid = "white",
+    high = "red",
+    midpoint = 0,
+    limits = c(-1, 1)
+  ) +
+  labs(
+    title = "Spearman correlation matrix",
+    x = "",
+    y = "",
+    fill = "Correlation"
+  ) +
+  theme_minimal() +
+  theme(
+    axis.text.x = element_text(angle = 90, hjust = 1)
+  )
+```
+
+## 8) final quality control
+```{r}
+# Final dimensions
+dim(df_sub)
+
+# Check duplicate respondent IDs
+sum(duplicated(df_sub$SEQN))
+
+# Final summary
+summary(df_sub)
 ```
 
