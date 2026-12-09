@@ -287,7 +287,7 @@ lm_halfB <- lm(SBP ~ age10 * sex + BMI + race, data = NH_sbp[-half, ])
 summary(lm_halfA)$coefficients["age10:sexfemale", ]
 summary(lm_halfB)$coefficients["age10:sexfemale", ]
 ```
-In both random halves the interaction is positive and significant (estimates X and Y mmHg per decade, p < 0.001), so the result does not depend on a particular subset of the data. This is a check of stability, not an independent validation: both halves come from the same dataset.
+In both random halves the interaction is positive and significant (estimates 2.76 and 3.24 mmHg per decade, p < 0.001), so the result does not depend on a particular subset of the data. This is a check of stability, not an independent validation: both halves come from the same dataset.
 
 ## Influential observations
 
@@ -401,6 +401,3 @@ available and the data are cross-sectional.
 8. *Modest explained variance:* the model explains 19.2% of the variance in SBP.
 
 
-```{r Session}
-sessionInfo()
-```
