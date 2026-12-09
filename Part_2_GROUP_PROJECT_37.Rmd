@@ -104,19 +104,18 @@ tibble(step = c("All NHANES 2021-2023 participants",
 # Check the variable types: sex and race should be factors
 str(NH_sbp)
 ```
-```{r}
-# Missing values per model variable, among participants with a valid SBP
-step4 %>%
-  summarise(across(c(SBP, age, sex, BMI, race), ~ sum(is.na(.)))) %>%
-  pivot_longer(everything(), names_to = "variable", values_to = "n_missing")
+```{r MissingTable}
+# Missing values per model variable: before and after requiring a valid SBP
+bind_rows(
+  step3 %>% summarise(across(c(SBP, age, sex, BMI, race), ~ sum(is.na(.)))) %>%
+    mutate(dataset = "non-pregnant adults"),
+  step4 %>% summarise(across(c(SBP, age, sex, BMI, race), ~ sum(is.na(.)))) %>%
+    mutate(dataset = "with valid SBP")
+) %>% select(dataset, everything())
 ```
 
-**Missing values.** Of the 7,768 non-pregnant adults, 1,950 have no (or only one) blood
-pressure reading and are excluded. These participants are probably not examined in the mobile
-examination centre, since blood pressure is part of the examination component. They resemble
-the included participants in age (mean 52.8 vs 54.1 years) and sex (56.7% vs 54.6% women), so
-we do not expect strong selection bias, but we cannot exclude it. A further 57 participants
-miss BMI and are excluded (complete-case analysis). Age, sex and race/ethnicity are complete.
+**Missing values.** Of the 7,768 non-pregnant adults, 1,950 have no (or only one) blood pressure reading and are excluded. Most of them (1,745) only completed the interview and were not examined in the mobile examination centre (RIDSTATR = 1), and blood pressure is part of the
+examination component. They resemble the included participants in age (mean 52.8 vs 54.0 years) and sex (56.7% vs 54.6% women), so we do not expect strong selection bias, but we cannot exclude it. A further 57 participants miss BMI and are excluded (complete-case analysis). Age, sex and race/ethnicity are complete.
 
 * Sex and race are stored as numbers in NHANES → converted to factors; the first level
   (male, NH White) is the reference group.
@@ -189,6 +188,16 @@ lm_int   <- lm(SBP ~ age10 * sex + BMI + race, data = NH_sbp)  # adjusted, own s
 
 summary(lm_int)
 confint(lm_int)
+```
+```{r}
+# BMI check: is the small BMI effect a coding problem?
+lm_bmi_only    <- lm(SBP ~ BMI, data = NH_sbp)
+lm_bmi_age     <- lm(SBP ~ BMI + age10, data = NH_sbp)
+lm_bmi_age_sex <- lm(SBP ~ BMI + age10 + sex, data = NH_sbp)
+
+summary(lm_bmi_only)$coefficients["BMI", ]
+summary(lm_bmi_age)$coefficients["BMI", ]
+summary(lm_bmi_age_sex)$coefficients["BMI", ]
 ```
 
 **Interpretation of `summary(lm_int)`** (reference = man, NH White):
@@ -268,7 +277,7 @@ would be the proper confirmation.
 Following the practicum's table "what to do if assumptions are violated". In each analysis we look
 at whether the interaction `age10:sexfemale` stays significant and of similar size.
 
-```{r}
+```{r SplitHalf}
 set.seed(2026)
 half <- sample(nrow(NH_sbp), nrow(NH_sbp) / 2)
 
@@ -278,7 +287,7 @@ lm_halfB <- lm(SBP ~ age10 * sex + BMI + race, data = NH_sbp[-half, ])
 summary(lm_halfA)$coefficients["age10:sexfemale", ]
 summary(lm_halfB)$coefficients["age10:sexfemale", ]
 ```
-
+In both random halves the interaction is positive and significant (estimates X and Y mmHg per decade, p < 0.001), so the result does not depend on a particular subset of the data. This is a check of stability, not an independent validation: both halves come from the same dataset.
 
 ## Influential observations
 
@@ -323,6 +332,16 @@ lm_no80 <- lm(SBP ~ age10 * sex + BMI + race, data = NH_sbp_no80)
 summary(lm_no80)$coefficients["age10:sexfemale", ]
 confint(lm_no80)["age10:sexfemale", ]
 ```
+
+## BMI effect: does it differ with age?
+The adjusted BMI effect is small (+0.07 mmHg per kg/m²). We check whether the BMI–SBP association
+differs with age (BMI × age10), and whether this changes the age × sex interaction.
+
+```{r}
+lm_int_bmi <- lm(SBP ~ age10 * sex + BMI * age10 + race, data = NH_sbp)
+summary(lm_int_bmi)$coefficients[c("age10:sexfemale", "BMI", "age10:BMI"), ]
+```
+age10:BMI = −0.07 (p < 0.001): the BMI effect becomes smaller with age (and turns negative from about 61 years), so a single linear BMI term averages out to a small effect. age10:sexfemale = 3.05, close to the 3.00 of the main model, so the main conclusion does not change.
 
 # Figure for the report
 
