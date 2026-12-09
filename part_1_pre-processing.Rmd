@@ -1,0 +1,1081 @@
+---
+title: "Pre-processing: NHANES 2021-2023"
+subtitle: "Shared pre-processing for Parts 1-4 (group 37)"
+output:
+  html_document:
+    theme: paper
+    toc: true
+    toc_float: true
+    toc_depth: 3
+    code_folding: show
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(message = FALSE, warning = FALSE, fig.width = 8, fig.height = 5)
+```
+
+**Goal.** Explore, quality-control and pre-process the NHANES 2021-2023 data once, so that
+Part 2 (hypothesis test), Part 3 (multiple testing) and Part 4 (machine learning) all start
+from the same dataset: `data/nhanes_clean.rds`. Every choice is documented where it is made
+and summarised in the decision log (section 12 of the specific pre-processing).
+
+```
+```
+
+# General pre-processing
+
+## 1) Packages and paths
+
+```{r packages}
+library(tidyverse)
+library(naniar)
+library(knitr)
+```
+
+## 2) Read and basic information
+
+### 2.1) import data
+
+```{r import}
+nhanes <- read_csv("C:/Users/thijm/Downloads/NHANES_20212023_merged_filtered 1.csv")
+codebook <- read_csv("C:/Users/thijm/Downloads/NHANES_20212023_codebook_filtered 1.csv")
+```
+
+### 2.2) dimensions and structure
+
+```{r structure}
+dim(nhanes)          # observations x variables
+glimpse(nhanes[, 1:15])
+```
+
+### 2.3) identifiers and codebook
+
+```{r identifiers}
+stopifnot("SEQN" %in% names(nhanes))
+stopifnot(!anyDuplicated(nhanes$SEQN))          # respondent IDs must be unique
+stopifnot("variable" %in% names(codebook))
+
+identical(names(nhanes), codebook$variable)     # same variables in the same order?
+setdiff(names(nhanes), codebook$variable)
+setdiff(codebook$variable, names(nhanes))
+
+count(codebook, component)                      # number of variables per component
+```
+
+## 3) General cleaning
+
+### 3.1) design variables
+
+These variables describe the NHANES sampling design and are never removed.
+
+```{r design-vars}
+design_vars <- c("SEQN", "SDDSRVYR", "SDMVPSU", "SDMVSTRA",
+                 "WTINT2YR", "WTMEC2YR", "RIDSTATR")
+setdiff(design_vars, names(nhanes))             # character(0) = all present
+```
+
+### 3.2) completely empty columns
+
+```{r empty-cols}
+empty_cols <- nhanes |>
+  select(where(~ all(is.na(.x)))) |>
+  names()
+
+length(empty_cols)
+empty_cols
+
+df <- nhanes |> select(-all_of(empty_cols))
+codebook_clean <- codebook |> filter(variable %in% names(df))
+dim(df)
+```
+
+### 3.3) constant columns
+
+```{r constant-cols}
+constant_cols <- df |>
+  select(-any_of(design_vars)) |>
+  summarise(across(everything(), ~ n_distinct(.x, na.rm = TRUE))) |>
+  pivot_longer(everything(), names_to = "variable", values_to = "n_unique") |>
+  filter(n_unique <= 1)
+
+constant_cols
+```
+
+Constant columns carry no information. They are not part of our selected variables below, so
+they drop out automatically.
+
+## 4) Missing values: overview of the full dataset
+
+### 4.1) convert "don't know" / "refused" to NA
+
+NHANES codes these answers as 7/9, 77/99, 777/999, ... The variables below were checked manually
+against the codebook (the `candidates` table lists variables whose maximum looks like such a code).
+
+**Note:** most of these questionnaire variables are *not* part of our final selection (our final
+variables are mainly examination and laboratory measurements, which have no such codes). This step
+is therefore mostly a safeguard; it is kept so that the general cleaning is complete and correct
+if a questionnaire variable is added later.
+
+```{r dk-refused}
+typical_codes <- c(7, 9, 77, 99, 777, 999, 7777, 9999, 77777, 99999, 777777, 999999)
+
+candidates <- df |>
+  select(where(is.numeric)) |>
+  select(-any_of(design_vars)) |>
+  summarise(across(everything(), ~ max(.x, na.rm = TRUE))) |>
+  pivot_longer(everything(), names_to = "var", values_to = "max") |>
+  filter(max %in% typical_codes)
+
+candidates
+
+special <- tribble(
+  ~var,        ~codes,
+  "DMQMILIZ",  c(7, 9),
+  "DMDYRUSR",  c(77, 99),
+  "DMDEDUC2",  c(7, 9),
+  "DMDMARTZ",  c(77, 99),
+  "ALQ111",    c(7, 9),
+  "ALQ121",    c(77, 99),
+  "ALQ130",    c(777, 999),
+  "ALQ142",    c(77, 99),
+  "ALQ270",    c(77, 99),
+  "ALQ280",    c(77, 99),
+  "ALQ151",    c(7, 9),
+  "ALQ170",    c(777, 999),
+  "DBQ010",    c(7, 9),
+  "DBD030",    c(777777, 999999),
+  "DBD041",    c(777777, 999999),
+  "DBD050",    c(777777, 999999),
+  "DBD055",    c(777777, 999999),
+  "DBD061",    c(777777, 999999),
+  "DBQ073A",   c(77, 99),
+  "DBQ330",    c(7, 9),
+  "DBQ360",    c(7, 9),
+  "DBQ370",    c(7, 9),
+  "DBD381",    c(7777, 9999),
+  "DBQ390",    c(7, 9),
+  "DBQ400",    c(7, 9),
+  "DBD411",    c(7777, 9999),
+  "DBQ421",    c(7, 9),
+  "DBQ424",    c(7, 9),
+  "DBQ930",    c(7, 9),
+  "DBQ935",    c(7, 9),
+  "DBQ940",    c(7, 9),
+  "DBQ945",    c(7, 9),
+  "ECD070A",   c(7777, 9999),
+  "ECD070B",   c(7777, 9999),
+  "ECQ080",    c(7, 9),
+  "ECQ090",    c(7, 9),
+  "WHQ030E",   c(7, 9),
+  "MCQ080E",   c(7, 9)
+)
+
+for (i in seq_len(nrow(special))) {
+  v <- special$var[i]
+  if (!v %in% names(df)) next                    # variable was removed earlier (e.g. empty)
+  df[[v]][df[[v]] %in% special$codes[[i]]] <- NA
+}
+
+n_special_applied <- sum(special$var %in% names(df))
+```
+
+The recoding was applied to `r n_special_applied` questionnaire variables.
+
+### 4.2) missing values per variable (all participants)
+
+```{r miss-overview}
+miss_overview <- miss_var_summary(df) |> arrange(desc(pct_miss))
+
+miss_overview
+sum(miss_overview$pct_miss > 50)               # variables with more than 50% missing
+
+miss_overview |>
+  slice_head(n = 30) |>
+  ggplot(aes(x = pct_miss, y = reorder(variable, pct_miss))) +
+  geom_col() +
+  labs(title = "30 variables with most missing values (all participants)",
+       x = "Percentage missing", y = NULL) +
+  theme_minimal()
+```
+
+### 4.3) missing values per respondent (all participants)
+
+```{r miss-respondent}
+miss_per_person_all <- df |>
+  select(-any_of(design_vars)) |>
+  mutate(pct_missing = rowMeans(is.na(pick(everything()))) * 100)
+
+summary(miss_per_person_all$pct_missing)
+
+ggplot(miss_per_person_all, aes(x = pct_missing)) +
+  geom_histogram(bins = 30) +
+  labs(title = "Missing values per respondent (all participants)",
+       x = "Percentage missing values", y = "Number of respondents") +
+  theme_minimal()
+```
+
+Much of this missingness is **structural**: children, and participants who were interviewed but
+not examined, have no examination or laboratory data. It disappears once we restrict the
+population in the next section; the missing-value analysis is repeated on the final dataset (section 8
+of the specific pre-processing).
+
+## 5) Data types and survey design check
+
+```{r types-design}
+tibble(variable = names(df), class = map_chr(df, ~ class(.x)[1])) |>
+  count(class, sort = TRUE)
+
+df |> summarise(across(all_of(design_vars), ~ sum(is.na(.x))))   # NAs in design variables
+table(df$SDDSRVYR, useNA = "ifany")                              # one survey cycle
+summary(df$WTMEC2YR)
+```
+
+We analyse the data **unweighted** (data-mining project). The design variables `SDMVPSU`,
+`SDMVSTRA` and `WTMEC2YR` (and the fasting-subsample weight `WTSAF2YR` when it is present in the
+file) are **carried into the final dataset**, so that a weighted sensitivity analysis remains
+possible. Ignoring the weights is reported as a limitation: the unweighted estimates describe
+the examined sample, not the US population.
+
+# Specific pre-processing
+
+## 1) Select the study population
+
+We keep **examined** participants (`RIDSTATR == 2`) who are **adults (>= 20 years)**, and exclude
+**pregnant** women (`RIDEXPRG == 1`).
+
+* Blood pressure and laboratory measurements come from the examination, and reference ranges
+  differ in children; `DMDEDUC2` (education) is only defined from 20 years.
+* `RIDEXPRG` is `NA` for all men and for women outside the fertile age. The filter must therefore
+  keep `NA`: filtering on `RIDEXPRG == 2` would silently remove all men and all women > 44 years.
+* `RIDEXPRG == 3` ("cannot ascertain") is kept: pregnancy cannot be confirmed, so we do not exclude.
+
+```{r population}
+s1 <- df |> filter(RIDSTATR == 2)
+s2 <- s1 |> filter(RIDAGEYR >= 20)
+s3 <- s2 |> filter(is.na(RIDEXPRG) | RIDEXPRG != 1)
+
+flow <- tibble(
+  step = c("All NHANES 2021-2023 participants",
+           "Examined (RIDSTATR == 2)",
+           "Adults (>= 20 years)",
+           "Not pregnant"),
+  n = c(nrow(df), nrow(s1), nrow(s2), nrow(s3))
+) |>
+  mutate(removed = lag(n, default = first(n)) - n)
+
+flow
+
+table(RIDEXPRG = s2$RIDEXPRG, sex = s2$RIAGENDR, useNA = "ifany")   # NA = men + older women
+```
+
+## 2) Create derived variables
+
+Blood pressure and pulse are measured three times. The mean of the available readings is used,
+but only when **at least 2** valid readings exist (one reading is more error-prone).
+
+```{r derived}
+mean_of <- function(data, cols, min_n = 2) {
+  m <- as.matrix(data[, cols, drop = FALSE])
+  out <- rowMeans(m, na.rm = TRUE)
+  out[rowSums(!is.na(m)) < min_n] <- NA
+  out
+}
+
+s3$SBP   <- mean_of(s3, paste0("BPXOSY", 1:3))
+s3$DBP   <- mean_of(s3, paste0("BPXODI", 1:3))
+s3$Pulse <- mean_of(s3, paste0("BPXOPLS", 1:3))
+s3$WHR   <- s3$BMXWAIST / s3$BMXHIP                      # waist-to-hip ratio
+
+# Convert the original categorical variables to factors.
+s3$RIAGENDR <- factor(s3$RIAGENDR, levels = c(1, 2),
+                      labels = c("male", "female"))
+s3$RIDRETH3 <- factor(s3$RIDRETH3, levels = c(1, 2, 3, 4, 6, 7),
+                      labels = c("Mexican American", "Other Hispanic",
+                                 "NH White", "NH Black", "NH Asian", "Other/Multi"))
+s3$RIDEXPRG <- factor(s3$RIDEXPRG, levels = c(1, 2, 3),
+                      labels = c("pregnant", "not pregnant", "cannot ascertain"))
+# Examination period: the only technical/logistic factor available in NHANES (no batch variable).
+s3$RIDEXMON <- factor(s3$RIDEXMON, levels = c(1, 2),
+                      labels = c("Nov-Apr", "May-Oct"))
+```
+
+## 3) Select the variables
+
+The final dataset contains two groups of columns:
+
+* **44 analysis variables**: 40 variables from NHANES plus the four derived variables
+  (`SBP`, `DBP`, `Pulse`, `WHR`). The measurement columns used to calculate the derived
+  variables are included in these 44. `RIDEXPRG` is used *only* to define the study population
+  (section 1): after excluding pregnant women it is `NA` for all men and older women (> 80%
+  missing) and carries no further information, so it is **not** kept.
+* **Design / technical columns** that are not analysed as variables but needed later:
+  `SDMVPSU`, `SDMVSTRA`, `WTMEC2YR` (survey design, for a possible weighted sensitivity
+  analysis), `RIDEXMON` (examination period, used as technical factor in the PCA) and
+  `WTSAF2YR` (fasting-subsample weight) if it is present in the file.
+
+Later steps add `log2_` versions of skewed variables (section 6) and three derived binary
+variables (section 7); these are documented there.
+
+```{r select}
+final_vars <- c(
+  "SEQN", "RIDAGEYR", "RIAGENDR", "RIDRETH3", "BMXBMI",
+  "BPXOSY1", "BPXOSY2", "BPXOSY3", "BMXWAIST", "BMXHIP", "WHR", "SBP", "DBP", "Pulse",
+  "LBXTC", "LBDHDD", "LBDLDL", "LBXTLG", "LBXGLU", "LBXIN", "LBXGH", "LBXHSCRP",
+  "LBXSUA", "URXUCR", "LBXSBU", "URDACT", "LBXSATSI", "LBXSASSI", "LBXSGTSI",
+  "URXUMS", "LBXCOT", "LBXSTB", "LBXHCT", "BMXHT", "BMXARMC", "BPXODI1", "BPXODI2",
+  "BPXODI3", "BPXOPLS1", "BPXOPLS2", "BPXOPLS3", "INDFMPIR", "LBXSGL", "BMXWT"
+)
+
+extra_vars <- c("SDMVPSU", "SDMVSTRA", "WTMEC2YR", "RIDEXMON",
+                intersect("WTSAF2YR", names(s3)))
+meta_cols  <- c("SEQN", extra_vars)                       # not analysed as variables
+
+stopifnot(length(final_vars) == 44, !anyDuplicated(final_vars))
+missing_vars <- setdiff(c(final_vars, extra_vars), names(s3))
+if (length(missing_vars) > 0) {
+  stop("Missing variables: ", paste(missing_vars, collapse = ", "))
+}
+
+df_sub <- s3 |> select(all_of(c(final_vars, extra_vars)))
+
+orig_analysis_vars <- setdiff(final_vars, "SEQN")          # the 43 analysed variables + ID removed
+
+dim(df_sub)
+stopifnot(ncol(df_sub) == length(final_vars) + length(extra_vars))
+```
+
+## 4) Variable types
+
+The selection contains no ordinal variables: all analysed variables are continuous measurements
+or nominal factors. Age is recorded in whole years (discrete, top-coded at 80 by NHANES).
+
+```{r var-types}
+var_types <- tribble(
+  ~variable,    ~type,          ~note,
+  "SEQN",       "identifier",   "respondent ID",
+  "RIDAGEYR",   "discrete",     "age in whole years; top-coded at 80",
+  "RIAGENDR",   "nominal",      "sex",
+  "RIDRETH3",   "nominal",      "race/ethnicity",
+  "BMXBMI",     "continuous",   "body mass index",
+  "BPXOSY1",    "continuous",   "systolic blood pressure reading 1",
+  "BPXOSY2",    "continuous",   "systolic blood pressure reading 2",
+  "BPXOSY3",    "continuous",   "systolic blood pressure reading 3",
+  "BMXWAIST",   "continuous",   "waist circumference",
+  "BMXHIP",     "continuous",   "hip circumference",
+  "WHR",        "continuous",   "derived: waist / hip ratio",
+  "SBP",        "continuous",   "derived: mean of at least 2 systolic readings",
+  "DBP",        "continuous",   "derived: mean of at least 2 diastolic readings",
+  "Pulse",      "continuous",   "derived: mean of at least 2 pulse readings",
+  "LBXTC",      "continuous",   "total cholesterol",
+  "LBDHDD",     "continuous",   "HDL cholesterol",
+  "LBDLDL",     "continuous",   "LDL cholesterol (fasting subsample)",
+  "LBXTLG",     "continuous",   "triglycerides (fasting subsample)",
+  "LBXGLU",     "continuous",   "fasting plasma glucose (fasting subsample)",
+  "LBXIN",      "continuous",   "insulin (fasting subsample)",
+  "LBXGH",      "continuous",   "HbA1c",
+  "LBXHSCRP",   "continuous",   "high-sensitivity CRP",
+  "LBXSUA",     "continuous",   "uric acid",
+  "URXUCR",     "continuous",   "urine creatinine",
+  "LBXSBU",     "continuous",   "blood urea nitrogen",
+  "URDACT",     "continuous",   "urine albumin-creatinine ratio",
+  "LBXSATSI",   "continuous",   "ALT",
+  "LBXSASSI",   "continuous",   "AST",
+  "LBXSGTSI",   "continuous",   "GGT",
+  "URXUMS",     "continuous",   "urine albumin",
+  "LBXCOT",     "continuous",   "cotinine (marker of tobacco exposure)",
+  "LBXSTB",     "continuous",   "total bilirubin",
+  "LBXHCT",     "continuous",   "hematocrit",
+  "BMXHT",      "continuous",   "height",
+  "BMXARMC",    "continuous",   "arm circumference",
+  "BPXODI1",    "continuous",   "diastolic blood pressure reading 1",
+  "BPXODI2",    "continuous",   "diastolic blood pressure reading 2",
+  "BPXODI3",    "continuous",   "diastolic blood pressure reading 3",
+  "BPXOPLS1",   "continuous",   "pulse reading 1",
+  "BPXOPLS2",   "continuous",   "pulse reading 2",
+  "BPXOPLS3",   "continuous",   "pulse reading 3",
+  "INDFMPIR",   "continuous",   "income-to-poverty ratio (top-coded at 5)",
+  "LBXSGL",     "continuous",   "serum glucose",
+  "BMXWT",      "continuous",   "weight",
+  "SDMVPSU",    "design",       "masked variance pseudo-PSU (survey design)",
+  "SDMVSTRA",   "design",       "masked variance pseudo-stratum (survey design)",
+  "WTMEC2YR",   "design",       "MEC examination weight",
+  "RIDEXMON",   "nominal",      "technical: six-month examination period"
+)
+
+if ("WTSAF2YR" %in% extra_vars) {
+  var_types <- bind_rows(var_types,
+                         tibble(variable = "WTSAF2YR", type = "design",
+                                note = "fasting subsample weight"))
+}
+
+var_types <- var_types |>
+  left_join(codebook |> select(variable, codebook_label = label), by = "variable")
+
+var_types
+count(var_types, type)
+stopifnot(setequal(var_types$variable, names(df_sub)))
+```
+
+All `r nrow(var_types)` selected columns are described above.
+
+## 5) Plausibility and outliers
+
+**Impossible values** (outside very wide physiological limits) are set to `NA`. The limits are
+applied to the raw readings *and* to the derived variables; the derived variables are
+recalculated after the raw readings are cleaned, so both stay consistent. **Statistical
+outliers** (IQR rule) are *not* removed: in biomarkers such as CRP, insulin or triglycerides,
+extreme values are usually real biology, and removing them would bias the analysis.
+
+```{r plausibility}
+plausible <- tribble(
+  ~variable,   ~lower, ~upper,
+  "BMXBMI",       10,   90,
+  "BMXWAIST",     40,  220,
+  "BMXHIP",       50,  220,
+  "WHR",         0.4,  1.8,
+  "BMXHT",       120,  220,
+  "BMXWT",        25,  300,
+  "BMXARMC",      12,   70,
+  "BPXOSY1",      60,  260,
+  "BPXOSY2",      60,  260,
+  "BPXOSY3",      60,  260,
+  "BPXODI1",      20,  160,
+  "BPXODI2",      20,  160,
+  "BPXODI3",      20,  160,
+  "BPXOPLS1",     30,  200,
+  "BPXOPLS2",     30,  200,
+  "BPXOPLS3",     30,  200,
+  "SBP",          60,  260,
+  "DBP",          20,  160,
+  "Pulse",        30,  200,
+  "LBXTC",        50,  600,
+  "LBDHDD",        5,  200,
+  "LBDLDL",        5,  500,
+  "LBXTLG",       10, 3000,
+  "LBXGLU",       30,  800,
+  "LBXIN",       0.1,  500,
+  "LBXGH",         3,   20,
+  "LBXHSCRP",      0,  500,
+  "LBXSUA",      0.5,   20,
+  "LBXSBU",        1,  150,
+  "LBXSATSI",      1, 2000,
+  "LBXSASSI",      1, 2000,
+  "LBXSGTSI",      1, 2000,
+  "LBXSTB",      0.1,   30,
+  "LBXHCT",       15,   70,
+  "LBXSGL",       30, 1000,
+  "INDFMPIR",      0,    5
+) |>
+  mutate(n_outside = pmap_int(list(variable, lower, upper),
+                              function(v, lo, hi) sum(df_sub[[v]] < lo | df_sub[[v]] > hi, na.rm = TRUE)))
+
+plausible |> filter(n_outside > 0)      # empty = no impossible values found
+
+apply_limits <- function(data, limits) {
+  for (i in seq_len(nrow(limits))) {
+    v   <- limits$variable[i]
+    bad <- data[[v]] < limits$lower[i] | data[[v]] > limits$upper[i]
+    data[[v]][which(bad)] <- NA
+  }
+  data
+}
+
+na_before <- sum(is.na(df_sub[plausible$variable]))
+
+df_sub <- apply_limits(df_sub, plausible)               # 1) clean the raw readings
+
+df_sub$SBP   <- mean_of(df_sub, paste0("BPXOSY", 1:3))  # 2) recalculate derived variables
+df_sub$DBP   <- mean_of(df_sub, paste0("BPXODI", 1:3))
+df_sub$Pulse <- mean_of(df_sub, paste0("BPXOPLS", 1:3))
+df_sub$WHR   <- df_sub$BMXWAIST / df_sub$BMXHIP
+
+df_sub <- apply_limits(df_sub, plausible)               # 3) clean the derived variables
+
+n_set_na <- sum(is.na(df_sub[plausible$variable])) - na_before
+```
+
+In total, `r n_set_na` additional values (net) were set to `NA` because they were
+physiologically impossible or implausible (or, for derived variables, because fewer than two valid
+readings remained).
+
+```{r outliers}
+# Numerical variables used in descriptive analyses (no ID, design or categorical variables)
+num_vars <- df_sub |>
+  select(where(is.numeric)) |>
+  select(-any_of(c(meta_cols, "RIDAGEYR"))) |>
+  names()
+
+outlier_summary <- df_sub |>
+  select(all_of(num_vars)) |>
+  pivot_longer(everything(), names_to = "variable", values_to = "value") |>
+  group_by(variable) |>
+  summarise(
+    n_obs = sum(!is.na(value)),
+    Q1 = quantile(value, 0.25, na.rm = TRUE),
+    Q3 = quantile(value, 0.75, na.rm = TRUE),
+    lower_limit = Q1 - 1.5 * (Q3 - Q1),
+    upper_limit = Q3 + 1.5 * (Q3 - Q1),
+    n_outliers = sum(value < lower_limit | value > upper_limit, na.rm = TRUE),
+    pct_outliers = round(100 * n_outliers / n_obs, 1),
+    .groups = "drop"
+  ) |>
+  arrange(desc(pct_outliers))
+
+outlier_summary
+
+df_sub |>
+  select(all_of(num_vars)) |>
+  pivot_longer(everything(), names_to = "variable", values_to = "value") |>
+  ggplot(aes(x = value)) +
+  geom_boxplot() +
+  facet_wrap(~ variable, scales = "free") +
+  labs(title = "Boxplots of numerical variables", x = NULL) +
+  theme_minimal() +
+  theme(axis.text.y = element_blank())
+```
+
+The variables with many "outliers" are mostly right-skewed (see section 6). **Cotinine
+(`LBXCOT`)** has by far the highest outlier percentage (`r outlier_summary$pct_outliers[outlier_summary$variable == "LBXCOT"]`%),
+but this is not a technical error: cotinine is a nicotine metabolite, so the distribution is a mix
+of non-exposed participants (very low values) and tobacco users (high values). The IQR rule
+is not meaningful for such a mixture, so cotinine is kept as it is and additionally summarised as a
+binary smoking indicator (section 7). Participants are not deleted solely because of an IQR flag.
+Multivariate outliers are inspected in the PCA (section 10).
+
+## 6) Distributions and transformations
+
+Variables with a strong right skew (skewness > 1) that only contain positive values are
+log2-transformed. A threshold of 1 is a common rule of thumb for "strongly skewed"; log2 is
+chosen because a one-unit difference then means a doubling, which is easy to interpret in later
+models. The original variables are kept; the transformed ones get the prefix `log2_`, so a later
+analysis can choose either version (for example: use the raw `BMXBMI` when BMI is the outcome and
+interpretation on the original scale is wanted).
+**Standardisation** (z-scores) is not applied here: it is done where needed (PCA below, Part 3 and
+the training data in Part 4) so that scaling parameters never use test data.
+
+```{r skewness}
+skewness <- function(x) {
+  x <- x[is.finite(x)]
+  mean((x - mean(x))^3) / sd(x)^3
+}
+
+skew_tbl <- tibble(
+  variable = num_vars,
+  skew     = map_dbl(num_vars, ~ skewness(df_sub[[.x]])),
+  min      = map_dbl(num_vars, ~ min(df_sub[[.x]], na.rm = TRUE))
+) |>
+  mutate(log_transform = skew > 1 & min > 0) |>
+  arrange(desc(skew))
+
+skew_tbl
+
+log_vars <- skew_tbl |> filter(log_transform) |> pull(variable)
+log_vars
+
+df_sub <- df_sub |>
+  mutate(across(all_of(log_vars), log2, .names = "log2_{.col}"))
+
+# Did the transformation really reduce the skewness?
+skew_check <- tibble(
+  variable  = log_vars,
+  skew_raw  = map_dbl(log_vars, ~ skewness(df_sub[[.x]])),
+  skew_log2 = map_dbl(log_vars, ~ skewness(df_sub[[paste0("log2_", .x)]]))
+) |>
+  mutate(improved = abs(skew_log2) < abs(skew_raw)) |>
+  arrange(desc(abs(skew_raw)))
+
+skew_check
+```
+
+The transformation reduced the absolute skewness for `r sum(skew_check$improved)` of the
+`r nrow(skew_check)` transformed variables.
+`r if (any(!skew_check$improved)) paste0("It did not improve: ", paste(skew_check$variable[!skew_check$improved], collapse = ", "), ". For these variables the raw version should be preferred.") else ""`
+
+```{r before-after, fig.height=10}
+df_sub |>
+  select(all_of(log_vars), all_of(paste0("log2_", log_vars))) |>
+  pivot_longer(everything()) |>
+  mutate(scale    = if_else(str_starts(name, "log2_"), "log2", "raw"),
+         variable = str_remove(name, "^log2_")) |>
+  ggplot(aes(x = value)) +
+  geom_histogram(bins = 30) +
+  facet_grid(variable ~ scale, scales = "free") +
+  labs(title = "Skewed variables before (raw) and after (log2) transformation",
+       x = NULL, y = "Frequency") +
+  theme_minimal()
+```
+
+Histograms of all other numerical variables:
+
+```{r histograms, fig.height=9}
+df_sub |>
+  select(all_of(setdiff(num_vars, log_vars))) |>
+  pivot_longer(everything(), names_to = "variable", values_to = "value") |>
+  ggplot(aes(x = value)) +
+  geom_histogram(bins = 30) +
+  facet_wrap(~ variable, scales = "free") +
+  labs(title = "Distributions of the other numerical variables", x = NULL, y = "Frequency") +
+  theme_minimal()
+```
+
+## 7) Derived binary variables (for classification and group contrasts)
+
+The selected variables are almost all continuous. To make group contrasts (Part 3) and
+classification (Part 4) possible, three binary variables are derived from the **cleaned** values.
+They are *screening-type definitions from a single visit*, not clinical diagnoses.
+
+* `obese`: BMI >= 30 kg/m^2 (WHO definition).
+* `hypertension_bp`: mean systolic >= 140 or mean diastolic >= 90 mmHg (blood pressure level
+  only; use of antihypertensive medication is not available in the selection).
+* `smoker`: serum cotinine >= 10 ng/mL. This is a frequently used cut-off for active tobacco
+  use in NHANES studies, but lower cut-offs (around 3 ng/mL) are also used; the choice is
+  a heuristic and should be treated as a sensitivity question.
+
+Each binary variable is derived from continuous variables in the dataset. **A model must never
+predict a binary variable from the variable(s) it was derived from** (for example `obese` from
+`BMXBMI`, `BMXWT` or other body-size measures, or `hypertension_bp` from `SBP`/`DBP` and the
+individual readings), because this is circular.
+
+```{r derived-binary}
+df_sub <- df_sub |>
+  mutate(
+    obese           = factor(if_else(BMXBMI >= 30, "yes", "no"), levels = c("no", "yes")),
+    hypertension_bp = factor(if_else(SBP >= 140 | DBP >= 90, "yes", "no"), levels = c("no", "yes")),
+    smoker          = factor(if_else(LBXCOT >= 10, "yes", "no"), levels = c("no", "yes"))
+  )
+
+new_binary_vars <- c("obese", "hypertension_bp", "smoker")
+
+map_dfr(new_binary_vars, function(v) {
+  tibble(variable = v,
+         n_no     = sum(df_sub[[v]] == "no",  na.rm = TRUE),
+         n_yes    = sum(df_sub[[v]] == "yes", na.rm = TRUE),
+         n_NA     = sum(is.na(df_sub[[v]])),
+         pct_yes  = round(100 * n_yes / (n_no + n_yes), 1))
+})
+```
+
+## 8) Missing values in the final dataset
+
+The analysis below uses the `r length(orig_analysis_vars)` original analysis variables (the `log2_`
+copies and the design columns are left out, so that nothing is counted twice).
+
+```{r miss-final}
+analysis_vars <- orig_analysis_vars
+
+miss_selected <- miss_var_summary(df_sub |> select(all_of(analysis_vars))) |>
+  arrange(desc(pct_miss))
+
+miss_selected
+
+miss_selected |>
+  ggplot(aes(x = pct_miss, y = reorder(variable, pct_miss))) +
+  geom_col() +
+  labs(title = "Missing values per variable (study population)",
+       x = "Percentage missing", y = NULL) +
+  theme_minimal()
+
+missing_per_person <- rowMeans(is.na(df_sub |> select(all_of(analysis_vars)))) * 100
+summary(missing_per_person)
+
+ggplot(tibble(pct_missing = missing_per_person), aes(x = pct_missing)) +
+  geom_histogram(bins = 30) +
+  labs(title = "Missing values per respondent (study population)",
+       x = "Percentage of missing values", y = "Number of respondents") +
+  theme_minimal()
+```
+
+**Why are values missing?** Most missing values are not random errors but follow from the NHANES design:
+
+* *Fasting variables* (glucose, insulin, LDL, triglycerides) are measured in a **subsample** of
+  participants who came to the morning examination session. This is missing by design. It should
+  not automatically be described as missing completely at random; the sampling procedure and
+  eligibility criteria need to be considered in analyses.
+* *Blood pressure*: participants without >= 2 valid readings (not obtained, refused or stopped).
+* *Urine and other laboratory variables*: not all participants provided a sample or enough material.
+
+We check this for the fasting subsample by comparing participants with and without fasting
+glucose. The standardised mean difference (SMD) expresses the difference in units of the pooled
+standard deviation (|SMD| < 0.1 is usually regarded as negligible).
+
+```{r miss-mechanism}
+fast_grp <- if_else(is.na(df_sub$LBXGLU), "missing", "available")
+
+smd <- function(x, g) {
+  m <- tapply(x, g, mean, na.rm = TRUE)
+  s <- sqrt(mean(tapply(x, g, var, na.rm = TRUE)))
+  unname(abs(diff(m)) / s)
+}
+
+df_sub |>
+  mutate(fasting_glucose = fast_grp) |>
+  group_by(fasting_glucose) |>
+  summarise(n = n(),
+            mean_age   = round(mean(RIDAGEYR), 1),
+            pct_female = round(100 * mean(RIAGENDR == "female"), 1),
+            mean_BMI   = round(mean(BMXBMI, na.rm = TRUE), 1))
+
+tibble(variable = c("age", "BMI", "female (0/1)"),
+       SMD = round(c(smd(df_sub$RIDAGEYR, fast_grp),
+                     smd(df_sub$BMXBMI, fast_grp),
+                     smd(as.numeric(df_sub$RIAGENDR == "female"), fast_grp)), 3))
+```
+
+Similar age, sex and BMI in both groups suggest that missingness is not strongly associated with these
+measured characteristics; this comparison alone does not prove that values are missing at random.
+
+**Handling strategy.** No imputation is done in this shared file, because the later parts have
+different needs, and imputing here would let information from test data leak into training data:
+
+* **Variables with more than 20% missing** (the fasting variables `LBDLDL`, `LBXIN`, `LBXTLG`,
+  `LBXGLU`, about 47-50% missing) are kept in the file but flagged. They describe only the fasting
+  subsample (n = `r sum(!is.na(df_sub$LBXGLU))`). In later parts they are either (a) used on that
+  subsample only, with the reduced n reported, or (b) left out. They are never imputed from the
+  other half of the data without justification.
+* **Part 2 (hypothesis test):** complete-case analysis on exactly the variables in the model; the
+  n actually used is reported. If the missingness is related to the variables in the model, this is
+  mentioned as a limitation.
+* **Part 3 (multiple testing):** each feature is tested on its available cases. Features with a
+  high percentage of missing values (for example > 20%) are filtered out *before* testing, using a
+  criterion that does not depend on the group labels. The number of features tested is reported.
+* **Part 4 (machine learning):** the data are split first. Imputation (median, or k-nearest
+  neighbours) is fitted on the **training** data only and then applied to the test data. An indicator
+  for membership of the fasting subsample can be added if it is useful.
+* The derived variables (`SBP`, `DBP`, `Pulse`) already limit missingness by using the mean of
+  the available readings (>= 2).
+
+## 9) Correlations and redundancy
+
+```{r correlation, fig.height=8}
+cor_matrix <- cor(df_sub |> select(all_of(num_vars)),
+                  use = "pairwise.complete.obs", method = "spearman")
+
+ord <- hclust(as.dist(1 - abs(cor_matrix)))$order
+cor_long <- as.data.frame(as.table(cor_matrix[ord, ord]))
+
+ggplot(cor_long, aes(Var1, Var2, fill = Freq)) +
+  geom_tile() +
+  scale_fill_gradient2(low = "blue", mid = "white", high = "red",
+                       midpoint = 0, limits = c(-1, 1)) +
+  labs(title = "Spearman correlation matrix (ordered by clustering)",
+       x = NULL, y = NULL, fill = "rho") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 90, hjust = 1))
+
+# Strongly correlated pairs (|rho| > 0.8)
+strong_pairs <- cor_long |>
+  mutate(pair = map2_chr(as.character(Var1), as.character(Var2),
+                         ~ paste(sort(c(.x, .y)), collapse = " -- "))) |>
+  filter(as.character(Var1) != as.character(Var2), abs(Freq) > 0.8) |>
+  distinct(pair, .keep_all = TRUE) |>
+  arrange(desc(abs(Freq)))
+
+strong_pairs
+```
+
+There are `r nrow(strong_pairs)` pairs with |rho| > 0.8. Most of them are expected by construction:
+a derived variable and its own readings (`SBP` with `BPXOSY1-3`, `DBP` with `BPXODI1-3`, `Pulse`
+with `BPXOPLS1-3`), repeated readings of the same measurement, and body-size measures (weight,
+BMI, waist, hip and arm circumference). Two laboratory pairs are also close to redundant
+(`LBXGLU` with `LBXSGL`, two glucose measurements; `LBDLDL` with `LBXTC`, as LDL is part of total
+cholesterol). All are kept in the shared dataset, but they should not be used together as predictors, and an
+outcome must never be predicted from its own components (for example BMI from weight and height).
+
+## 10) Do samples cluster by biology or by a technical factor?
+
+We use PCA as an **exploratory** analysis of patterns among the numerical variables. The PCA
+uses a reduced set of variables to avoid giving disproportionate weight to domains that have
+several highly correlated measurements. In particular, we use the derived mean values for
+systolic blood pressure, diastolic blood pressure and pulse, rather than including all three
+individual readings as well. For body size, we retain BMI and waist circumference, rather than
+including every available anthropometric measure.
+
+Only candidate variables with less than 20% missing values are retained. The PCA itself uses
+complete cases for those variables. Consequently, the number of participants in the PCA can be
+smaller than the number in `df_sub`; this loss is reported below. Variables are centred and
+scaled because they are measured in different units. Log2-transformed versions are used where
+the earlier skewness analysis selected a transformation.
+
+```{r pca}
+# Reduced, interpretable set: one representative per highly overlapping measurement group.
+pca_candidates <- c(
+  "BMXBMI", "BMXWAIST", "SBP", "DBP", "Pulse",
+  "LBXTC", "LBDHDD", "LBDLDL", "LBXTLG", "LBXGLU", "LBXIN", "LBXGH",
+  "LBXHSCRP", "LBXSUA", "URXUCR", "LBXSBU", "URDACT",
+  "LBXSATSI", "LBXSASSI", "LBXSGTSI", "URXUMS", "LBXCOT", "LBXSTB",
+  "LBXHCT", "INDFMPIR"
+)
+
+# Check that the requested variables are present before continuing.
+missing_pca_candidates <- setdiff(pca_candidates, names(df_sub))
+if (length(missing_pca_candidates) > 0) {
+  stop("PCA candidate variables not found: ",
+       paste(missing_pca_candidates, collapse = ", "))
+}
+
+# Apply the same <20% missingness rule to the reduced candidate set.
+pca_vars_raw <- miss_selected |>
+  filter(variable %in% pca_candidates, pct_miss < 20) |>
+  pull(variable)
+
+# Use the log2 version when the earlier transformation step created one.
+pca_vars <- if_else(pca_vars_raw %in% log_vars,
+                    paste0("log2_", pca_vars_raw), pca_vars_raw)
+
+pca_data <- df_sub |>
+  select(SEQN, all_of(pca_vars)) |>
+  drop_na()
+
+pca_sample_summary <- tibble(
+  n_final_dataset = nrow(df_sub),
+  n_complete_pca = nrow(pca_data),
+  n_excluded = nrow(df_sub) - nrow(pca_data),
+  pct_retained = round(100 * nrow(pca_data) / nrow(df_sub), 1)
+)
+pca_sample_summary
+
+if (nrow(pca_data) < 2 || length(pca_vars) < 2) {
+  stop("There are not enough complete observations or variables to run PCA.")
+}
+
+pca_matrix <- pca_data |> select(-SEQN)
+# Remove any zero-variance columns, if present.
+pca_matrix <- pca_matrix |> select(where(~ sd(.x) > 0))
+
+pca <- prcomp(pca_matrix, center = TRUE, scale. = TRUE)
+
+# Variance explained by the first five principal components.
+pca_variance <- tibble(
+  component = paste0("PC", seq_along(pca$sdev)),
+  variance_explained = pca$sdev^2 / sum(pca$sdev^2),
+  cumulative_variance = cumsum(pca$sdev^2 / sum(pca$sdev^2))
+) |>
+  mutate(across(c(variance_explained, cumulative_variance), ~ round(100 * .x, 1)))
+
+pca_variance |> slice_head(n = 5)
+
+# Scree plot: inspect how much variance each component explains.
+ggplot(pca_variance, aes(x = seq_along(component), y = variance_explained)) +
+  geom_line() +
+  geom_point() +
+  scale_x_continuous(breaks = seq_along(pca_variance$component),
+                     labels = pca_variance$component) +
+  labs(title = "Scree plot of the PCA",
+       x = "Principal component", y = "Variance explained (%)") +
+  theme_minimal()
+
+# Inspect the variables with the largest absolute loadings on PC1 and PC2.
+loadings <- as_tibble(pca$rotation[, 1:2], rownames = "variable")
+
+top_loadings_pc1 <- loadings |>
+  arrange(desc(abs(PC1))) |>
+  slice_head(n = 10)
+top_loadings_pc2 <- loadings |>
+  arrange(desc(abs(PC2))) |>
+  slice_head(n = 10)
+
+top_loadings_pc1
+top_loadings_pc2
+
+scores <- as_tibble(pca$x[, 1:5]) |>
+  mutate(SEQN = pca_data$SEQN) |>
+  left_join(df_sub |> select(SEQN, RIAGENDR, RIDRETH3, RIDAGEYR, BMXBMI, RIDEXMON),
+            by = "SEQN")
+```
+
+### 10.1) Colouring the PCA by biological and technical factors
+
+NHANES has no batch variable like a plate or run number. The only technical/logistic factor in
+our data is the **examination period** (`RIDEXMON`, November-April versus May-October), which is
+therefore used as the "technical factor". Sex, ethnicity, age and BMI are the biological factors.
+
+```{r pca-plots}
+pca_plot <- function(var) {
+  ggplot(scores, aes(x = PC1, y = PC2, colour = .data[[var]])) +
+    geom_point(alpha = 0.35, size = 0.8) +
+    labs(title = paste("PCA coloured by", var), colour = var) +
+    theme_minimal()
+}
+
+color_vars <- c("RIAGENDR", "RIDRETH3", "RIDAGEYR", "BMXBMI", "RIDEXMON")
+walk(color_vars, ~ print(pca_plot(.x)))
+```
+
+Colours in a scatter plot are hard to judge by eye, so we also quantify how much of the
+variance of PC1 and PC2 each factor explains (R^2 of a linear model of the PC on that factor):
+
+```{r pca-r2}
+r2_tbl <- map_dfr(color_vars, function(v) {
+  tibble(factor = v,
+         type   = if (v == "RIDEXMON") "technical" else "biological",
+         R2_PC1 = summary(lm(scores$PC1 ~ scores[[v]]))$r.squared,
+         R2_PC2 = summary(lm(scores$PC2 ~ scores[[v]]))$r.squared)
+}) |>
+  mutate(across(c(R2_PC1, R2_PC2), ~ round(100 * .x, 2))) |>
+  rename(`% variance PC1` = R2_PC1, `% variance PC2` = R2_PC2)
+
+r2_tbl
+
+tech_max <- max(r2_tbl$`% variance PC1`[r2_tbl$type == "technical"],
+                r2_tbl$`% variance PC2`[r2_tbl$type == "technical"])
+bio_best <- r2_tbl |>
+  filter(type == "biological") |>
+  pivot_longer(starts_with("%"), names_to = "pc", values_to = "pct") |>
+  slice_max(pct, n = 1, with_ties = FALSE)
+```
+
+### 10.2) Extreme observations (possible multivariate outliers)
+
+```{r pca-extreme}
+z <- scale(pca_matrix)
+
+extreme <- scores |>
+  mutate(distance = sqrt(PC1^2 + PC2^2)) |>
+  arrange(desc(distance)) |>
+  slice_head(n = 10) |>
+  select(SEQN, PC1, PC2, distance)
+
+idx <- match(extreme$SEQN, pca_data$SEQN)
+extreme$most_extreme_variable <- colnames(z)[apply(abs(z[idx, , drop = FALSE]), 1, which.max)]
+extreme$max_abs_z             <- round(apply(abs(z[idx, , drop = FALSE]), 1, max), 1)
+
+extreme
+```
+
+### 10.3) Interpretation
+
+The PCA was performed on `r format(pca_sample_summary$n_complete_pca, big.mark = ",")` participants
+(`r pca_sample_summary$pct_retained`% of the `r format(pca_sample_summary$n_final_dataset, big.mark = ",")`
+participants in the dataset). The remaining `r 100 - pca_sample_summary$pct_retained`% were excluded
+due to missing values. This reduction in sample size may introduce selection bias if missingness is
+related to participant characteristics.
+
+The first principal component (PC1) explained `r pca_variance$variance_explained[1]`% of the variance,
+while PC2 explained `r pca_variance$variance_explained[2]`%. Together, they explained
+`r pca_variance$cumulative_variance[2]`% of the total variance. The first five components accounted for
+`r pca_variance$cumulative_variance[5]`%, indicating that variation is spread across several components.
+
+PC1 has its strongest positive loadings for `r paste(top_loadings_pc1$variable[1:4], collapse = ", ")`
+(body composition and inflammatory/metabolic markers); its largest negative loading is
+`r loadings$variable[which.min(loadings$PC1)]` (HDL cholesterol, the "protective" lipid). PC1 therefore
+mainly describes a body-composition / metabolic-health axis. PC2 is mainly characterised by
+`r paste(top_loadings_pc2$variable[1:4], collapse = ", ")` (liver enzymes and haematological
+measurements).
+
+**Biology or technical factor?** Of the factors checked, `r bio_best$factor` explains the largest
+share of the variance of a component (`r bio_best$pct`% of `r bio_best$pc`). The technical factor
+(examination period) explains at most `r tech_max`% of the variance of PC1 or PC2, which is
+`r if (tech_max < 1) "negligible" else "small but not negligible and worth checking in later models"`.
+`r if (tech_max < 1) "The structure in the first components thus follows the measured biology rather than a technical factor." else "The technical factor is not negligible and should be included as a covariate in later models."`
+A limitation is that NHANES provides no batch variable, so technical effects other than the
+examination period cannot be assessed.
+
+**Extreme observations.** The ten observations furthest from the centre of the PC1-PC2 plane are
+driven by the variable(s) shown in the column `most_extreme_variable`, with the z-score in
+`max_abs_z`. Because physiologically impossible values were already set to `NA` in section 5, a
+remaining extreme value is treated as extreme but plausible biology and not as a technical error
+(this should be re-checked in the table above after knitting: if one of these values looks like a
+recording error, it should be added to the plausibility limits). These participants are
+**kept**; later parts should use methods that are robust to extreme values (log2 versions,
+rank-based tests) and can check the influence of these participants.
+
+Overall, the PCA identifies several patterns of variation, but the first two components do not
+capture all the information in the dataset. The results are exploratory and should not be
+interpreted as evidence of causal relationships or specific clinical conditions.
+
+## 11) Is the dataset suitable for Parts 2-4?
+
+```{r suitability}
+n_final        <- nrow(df_sub)
+n_fasting      <- sum(!is.na(df_sub$LBXGLU))
+n_features_p3  <- miss_selected |> filter(pct_miss < 20, variable %in% num_vars) |> nrow()
+```
+
+* **Sample size:** `r format(n_final, big.mark = ",")` adults, of whom `r format(n_fasting, big.mark = ",")`
+  are in the fasting subsample. This is ample for multivariable models with several covariates.
+* **Part 2 (one outcome, >= 2 explanatory variables):** many combinations are possible, for example a
+  continuous outcome such as `log2_LBXHSCRP` (inflammation) explained by BMI and age, adjusted for
+  sex, or an interaction such as sex x BMI. Confounders (age, sex, ethnicity, income-to-poverty ratio)
+  are available.
+* **Part 3 (>= 20 features):** `r n_features_p3` numerical variables have less than 20% missing values and can
+  be tested after removing uninformative features. A group contrast is available through `RIAGENDR`
+  (sex), `obese`, `smoker` or `hypertension_bp`. The feature filter must not use these labels.
+* **Part 4 (prediction):** continuous outcomes (e.g. `log2_LBXHSCRP`, `LBXGH`) and binary outcomes
+  (`obese`, `hypertension_bp`, `smoker`) are available. Predictors must not contain the outcome
+  itself or its components (section 7 and 9), and imputation and scaling must be fitted on the
+  training data only.
+* **Limitations:** the analysis is unweighted (design variables are included to allow a
+  weighted sensitivity analysis), the sample is cross-sectional (no causal claims), and 4 laboratory
+  variables describe only the fasting subsample.
+
+## 12) Decision log
+
+```{r decision-log}
+tibble(
+  step = c(
+    "Empty columns",
+    "'Don't know' / refused codes",
+    "Study population",
+    "Pregnancy filter",
+    "Blood pressure / pulse",
+    "Impossible values",
+    "Statistical outliers (IQR)",
+    "Skewed variables",
+    "Standardisation",
+    "Missing values",
+    "RIDEXPRG",
+    "Binary variables",
+    "Survey design",
+    "PCA"
+  ),
+  decision = c(
+    "Removed",
+    "Recoded to NA",
+    "Examined adults only",
+    "Excluded RIDEXPRG == 1, kept NA and 3",
+    "Mean of >= 2 valid readings",
+    "Set to NA (raw readings and derived variables)",
+    "Not removed",
+    "log2 when skewness > 1 and all values > 0",
+    "Not applied in this file",
+    "No imputation in the shared file",
+    "Used only for the population filter, not kept",
+    "obese, hypertension_bp, smoker added",
+    "Not weighted; design variables kept",
+    "Reduced variable set, complete cases, scaled"
+  ),
+  reason = c(
+    "No information",
+    "Codes are not real measurements",
+    "Examination and laboratory data only exist for examined participants; adult reference ranges",
+    "NA means 'not applicable' for men and older women",
+    "One reading is more error-prone",
+    "Physiologically impossible; avoids distortion",
+    "Extreme biomarker values are usually real biology",
+    "Reduce right skew; interpretable (doubling)",
+    "Avoids leakage; done inside each analysis",
+    "Later parts have different needs; avoids leakage",
+    "NA for all men and older women; no information after the filter",
+    "Needed for group contrasts and classification",
+    "Data-mining project; allows weighted sensitivity analysis",
+    "Avoid double weighting of correlated variables"
+  ),
+  impact = c(
+    paste(length(empty_cols), "columns"),
+    paste(n_special_applied, "variables checked"),
+    paste(nrow(s3), "of", nrow(df), "participants kept"),
+    paste(flow$removed[4], "participants removed"),
+    "SBP, DBP, Pulse",
+    paste(n_set_na, "values set to NA (net)"),
+    "0 participants removed",
+    paste(length(log_vars), "variables with a log2_ version"),
+    "-",
+    paste(sum(miss_selected$pct_miss > 20), "variables with > 20% missing flagged"),
+    "1 variable dropped",
+    "3 variables added",
+    "-",
+    paste(pca_sample_summary$n_complete_pca, "participants in PCA")
+  )
+) |>
+  kable()
+```
