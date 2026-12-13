@@ -18,7 +18,7 @@ output:
 #install.packages(c("tidyverse", "ggpubr", "car"))
 library(tidyverse)
 library(ggpubr)                     # ggqqplot()
-library(car)                        # vif(), Anova()
+library(car)                        # vif(),
 library(MASS, exclude = "select")   # rlm(); exclude select() to avoid a conflict with dplyr
 ```
 
@@ -45,17 +45,9 @@ $H_A$: the age slope of SBP differs between men and women.
 Significance level $\alpha$ = 0.05.
 
 **Why this question?** Blood pressure is known to rise with age, but the rate of increase
-may not be the same in men and women. In the exploration phase of this dataset (see
-"First look"), the regression line of systolic blood pressure (SBP) against age was
-visibly steeper in women than in men, while men had the higher SBP at younger ages. This
-observation, together with a plausible biological explanation (for example hormonal
-changes around the menopause), motivated us to test whether the age slope differs
-between the sexes, independent of BMI and race/ethnicity, which both differ between
-groups and influence blood pressure.
+may not be the same in men and women. In the exploration phase of this dataset (see "First look"), the regression line of systolic blood pressure (SBP) against age was visibly steeper in women than in men, while men had the higher SBP at younger ages. This observation, together with a plausible biological explanation, motivated us to test whether the age slope differs between the sexes, independent of BMI and race/ethnicity, which both differ between groups and influence blood pressure.
 
-**Exploratory nature.** The hypothesis was formed after looking at the data and is tested on the
-same data. The p-value should therefore be interpreted with caution (circular reasoning). To
-check this, we repeated the test in two random halves of the data (see "Sensitivity analyses").
+**Exploratory nature.** The hypothesis was formed after looking at the data and is tested on the same data. The p-value should therefore be interpreted with caution (circular reasoning). To check this, we repeated the test in two random halves of the data (see "Sensitivity analyses").
 
 # Data and preprocessing
 
@@ -189,16 +181,6 @@ lm_int   <- lm(SBP ~ age10 * sex + BMI + race, data = NH_sbp)  # adjusted, own s
 summary(lm_int)
 confint(lm_int)
 ```
-```{r}
-# BMI check: is the small BMI effect a coding problem?
-lm_bmi_only    <- lm(SBP ~ BMI, data = NH_sbp)
-lm_bmi_age     <- lm(SBP ~ BMI + age10, data = NH_sbp)
-lm_bmi_age_sex <- lm(SBP ~ BMI + age10 + sex, data = NH_sbp)
-
-summary(lm_bmi_only)$coefficients["BMI", ]
-summary(lm_bmi_age)$coefficients["BMI", ]
-summary(lm_bmi_age_sex)$coefficients["BMI", ]
-```
 
 **Interpretation of `summary(lm_int)`** (reference = man, NH White):
 
@@ -216,11 +198,6 @@ tibble(model  = c("crude", "additive", "interaction"),
                   summary(lm_int)$adj.r.squared))
 ```
 
-## Main effects
-
-```{r MainEffects}
-Anova(lm_add, type = 2)   # does each variable contribute, given the other variables?
-```
 
 ## Testing the hypothesis
 
@@ -337,7 +314,7 @@ confint(lm_no80)["age10:sexfemale", ]
 The adjusted BMI effect is small (+0.07 mmHg per kg/m²). We check whether the BMI–SBP association
 differs with age (BMI × age10), and whether this changes the age × sex interaction.
 
-```{r}
+```{r BMIage}
 lm_int_bmi <- lm(SBP ~ age10 * sex + BMI * age10 + race, data = NH_sbp)
 summary(lm_int_bmi)$coefficients[c("age10:sexfemale", "BMI", "age10:BMI"), ]
 ```
@@ -375,7 +352,7 @@ ggsave("Fig1_SBP_age_sex.png", fig1, width = 15, height = 10, units = "cm", devi
 
 A **multivariable linear regression** with an **age × sex interaction**, adjusted for **BMI** and
 **race/ethnicity**, with significance level $\alpha$ = **0.05**, showed that systolic blood pressure
-rises significantly more steeply with age in **women (n = 3 144)** than in **men (n = 2 617)**.
+rises significantly more steeply with age in **women (n = 3,144)** than in **men (n = 2,617)**.
 SBP increased by **5.5 mmHg per 10 years** in women (95% CI 5.2–5.9) and by **2.5 mmHg per
 10 years** in men (95% CI 2.2–2.9), a difference of **3.0 mmHg per 10 years** (95% CI 2.5–3.5);
 **F(1, 5751) = 142.6, p < 2.2e-16**, so the null hypothesis is rejected. At age 50 women have a
@@ -399,5 +376,9 @@ available and the data are cross-sectional.
 6. *Race/ethnicity* is self-reported and acts as a proxy for social, environmental and genetic factors.
 7. *Top-coded age:* everyone aged 80 or older is coded as 80 (checked in the sensitivity analysis).
 8. *Modest explained variance:* the model explains 19.2% of the variance in SBP.
+
+```{r}
+sessionInfo()
+```
 
 
